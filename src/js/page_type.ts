@@ -38,6 +38,10 @@ export function isIframe(): boolean {
   return wellIsIt;
 }
 
+export function isSignInPage(url: string): boolean {
+  return url.includes('/ap/signin') || url.includes('/signin?');
+}
+
 export function isWorker(): boolean {
   return isIframe() && parseWorkerName(window.name) !== null;
 }
