@@ -58,6 +58,15 @@ Feature requests: if there's a github ticket outstanding for the same thing,
 please add your thoughts there rather than making a new one. You can signal
 your sincerity by clear communication and responsiveness to follow-up queries.
 
+Changes 1.16.26
+---------------
+#422 Better/any scraping of US Wholefoods grocery order items, totals and tax.
+#427 More robust capture and scraping of "cooked" html, without static
+     allow-list of url patterns.
+#429 Split item.price column into unit and total, because sometimes Amazon
+     shows one, and sometimes the other, and we don't want to do multiplication
+     or division to potentially misquote Amazon.
+
 Changes 1.16.25
 ---------------
 #422 When single card payment orders don't show the payment amount next to the
@@ -78,15 +87,6 @@ Changes 1.16.24
 Changes 1.16.23
 ---------------
 Not used.
-
-Changes 1.16.22
----------------
-#312, #327, #359, #367, #368, #414 Numerous reliability improvements and
-     tech-debt repayments. The only functional change that stands out is
-     the inclusion of "strategy stats" of recent scrapes in order debug json
-     dump files. These statistics count how often each alternative scraping
-     strategy is successful at various points in the code, without leaking
-     personally identifiable information.
 
 Source Code
 -------------
