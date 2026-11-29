@@ -59,31 +59,48 @@ function resetScheduler(purpose: string): void {
   setStatsTimeout();
 }
 
+async function reportScrapeComplete(scrapeId: string | undefined): Promise<void> {
+  if (!scrapeId) {
+    return;
+  }
+
+  try {
+    const bgPort = await ports.getBackgroundPort();
+    bgPort?.postMessage({ action: 'scrape_complete', scrape_id: scrapeId });
+  } catch (ex) {
+    console.warn('failed to report scrape_complete', ex);
+  }
+}
+
 async function fetchAndShowOrdersByYears(
   years: number[],
   client: string,
   tableType: string,
+  scrapeId?: string,
 ): Promise<HTMLTableElement|undefined> {
+  try {
+    if ( document.visibilityState != 'visible' ) {
+      console.log(
+        'fetchAndShowOrdersByYears() returning without doing anything: ' +
+        'tab is not visible'
+      );
+      return;
+    }
 
-  if ( document.visibilityState != 'visible' ) {
-    console.log(
-      'fetchAndShowOrdersByYears() returning without doing anything: ' +
-      'tab is not visible'
+    const purpose: string = years.join(', ');
+    resetScheduler(purpose);
+
+    const orderPromises = azad_order.getOrdersByYear(
+      years,
+      getScheduler(),
+      () => true,
     );
-    return;
+
+    return await azad_table.display(
+      orderPromises, tableType, true, ports.getBackgroundPort, client);
+  } finally {
+    await reportScrapeComplete(scrapeId);
   }
-
-  const purpose: string = years.join(', ');
-  resetScheduler(purpose);
-
-  const orderPromises = azad_order.getOrdersByYear(
-    years,
-    getScheduler(),
-    () => true,
-  );
-
-  return azad_table.display(
-    orderPromises, tableType, true, ports.getBackgroundPort, client);
 }
 
 async function fetchAndShowOrdersByRange(
@@ -91,38 +108,43 @@ async function fetchAndShowOrdersByRange(
   beautifulTable: boolean,
   client: string,
   tableType: string,
+  scrapeId?: string,
 ): Promise<HTMLTableElement|undefined> {
-  console.info(`fetchAndShowOrdersByRange(${start_date}, ${end_date})`);
+  try {
+    console.info(`fetchAndShowOrdersByRange(${start_date}, ${end_date})`);
 
-  if ( document.visibilityState != 'visible' ) {
-    console.log(
-      'fetchAndShowOrdersByRange() returning without doing anything: ' +
-      'tab is not visible'
+    if ( document.visibilityState != 'visible' ) {
+      console.log(
+        'fetchAndShowOrdersByRange() returning without doing anything: ' +
+        'tab is not visible'
+      );
+      return;
+    }
+
+    const purpose: string
+      = dateToDateIsoString(start_date)
+      + ' -> '
+      + dateToDateIsoString(end_date);
+
+    resetScheduler(purpose);
+
+    const orders = azad_order.getOrdersByRange(
+      start_date,
+      end_date,
+      getScheduler(),
+      function (d: Date|null): boolean {
+        if (!d) {
+          return false;
+        }
+        return d >= start_date && d <= end_date;
+      },
     );
-    return;
+
+    return await azad_table.display(
+      orders, tableType, beautifulTable, ports.getBackgroundPort, client);
+  } finally {
+    await reportScrapeComplete(scrapeId);
   }
-
-  const purpose: string
-    = dateToDateIsoString(start_date)
-    + ' -> '
-    + dateToDateIsoString(end_date);
-
-  resetScheduler(purpose);
-
-  const orders = azad_order.getOrdersByRange(
-    start_date,
-    end_date,
-    getScheduler(),
-    function (d: Date|null): boolean {
-      if (!d) {
-        return false;
-      }
-      return d >= start_date && d <= end_date;
-    },
-  );
-
-  return azad_table.display(
-    orders, tableType, beautifulTable, ports.getBackgroundPort, client);
 }
 
 async function registerContentScript(isIframeWorker: boolean) {
@@ -176,8 +198,11 @@ function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknow
         const years = msg.years as number[] | undefined;
         const client = msg.client as string;
         const tableType = (msg.table_type as string) || 'orders';
+        const scrapeId = msg.scrape_id as string | undefined;
         if (years) {
-          void fetchAndShowOrdersByYears(years, client, tableType);
+          void fetchAndShowOrdersByYears(years, client, tableType, scrapeId);
+        } else {
+          void reportScrapeComplete(scrapeId);
         }
       }
       break;
@@ -187,12 +212,14 @@ function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknow
         const end_date: Date = new Date(msg.end_date as string);
         const client = msg.client as string;
         const tableType = (msg.table_type as string) || 'orders';
+        const scrapeId = msg.scrape_id as string | undefined;
         void fetchAndShowOrdersByRange(
           start_date,
           end_date,
           true,
           client,
           tableType,
+          scrapeId,
         );
       }
       break;

@@ -7,6 +7,7 @@ import * as crypto from './crypto';
 import * as extpay from './extpay_client';
 import * as msg from './message_types';
 import * as remoteLog from './remote_log';
+import { ScrapeLock } from './scrape_lock';
 import * as settings from './settings';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -44,6 +45,15 @@ export interface ScrapeMessage {
   guid?: string;
   url?: string;
   purpose?: string;
+  years?: number[];
+  start_date?: string;
+  end_date?: string;
+  scrape_id?: string;
+}
+
+export interface ScrapeCompleteMessage {
+  action: 'scrape_complete';
+  scrape_id?: string;
 }
 
 export interface StatisticsUpdateMessage {
@@ -55,6 +65,7 @@ export interface StatisticsUpdateMessage {
 export interface FallbackPayloadMessage {
   action:
     | 'start_iframe_worker'
+    | 'remove_iframe_worker'
     | 'keepalive'
     | 'transactions'
     | 'show_payment_ui'
@@ -74,6 +85,7 @@ export type BackgroundMessage =
   | RelayToParentMessage
   | CheckFeatureAuthorizedMessage
   | ScrapeMessage
+  | ScrapeCompleteMessage
   | StatisticsUpdateMessage
   | FallbackPayloadMessage;
 
@@ -107,6 +119,72 @@ class IframeWorkerTaskMap {
 }
 
 const iframeWorkerTaskSpecs = new IframeWorkerTaskMap();
+const scrapeLock = new ScrapeLock(uuidv4);
+
+function postControlMessage(message: msg.ControlPortMessage): void {
+  if (!control_port) {
+    return;
+  }
+
+  try {
+    control_port.postMessage(message);
+  } catch (ex) {
+    console.debug('cannot post message to control port', ex);
+  }
+}
+
+function describeScrape(scrapeMsg: ScrapeMessage): string {
+  if (scrapeMsg.years && scrapeMsg.years.length > 0) {
+    return scrapeMsg.years.join(', ');
+  }
+
+  if (scrapeMsg.start_date && scrapeMsg.end_date) {
+    return `${String(scrapeMsg.start_date).slice(0, 10)} -> ${String(scrapeMsg.end_date).slice(0, 10)}`;
+  }
+
+  return scrapeMsg.table_type ?? 'scrape';
+}
+
+async function getBestContentPortWithKey(): Promise<{
+  key: string;
+  port: chrome.runtime.Port;
+} | null> {
+  const [activeTab] = await chrome.tabs.query({
+    active: true, lastFocusedWindow: true
+  });
+
+  // sorted for consistency
+  const keys = Object.keys(content_ports)
+    .filter(k => k.startsWith('azad_inject:'))
+    .sort((a,b) => {
+      if (a>b) { return 1; }
+      else if (b>a) { return -1; }
+      else { return 0; }
+    });
+
+  console.log('getBestContentPort() keys:', keys);
+
+  for (const key of keys) {
+    const port = content_ports[key];
+    const sender: chrome.runtime.MessageSender = port.sender!;
+    const tab: chrome.tabs.Tab = sender.tab!;
+
+    try {
+      if (activeTab && tab.id == activeTab.id ) {
+        return { key, port };
+      }
+    } catch (ex) {
+      console.warn(ex);
+    }
+  }
+
+  const fallbackKey = keys.at(0);
+  if (fallbackKey) {
+    return { key: fallbackKey, port: content_ports[fallbackKey] };
+  }
+
+  return null;
+}
 
 function broadcastToRootContentPages(msg: BackgroundMessage): void {
   const rootKeys = Object.keys(content_ports).filter(
@@ -124,46 +202,12 @@ function broadcastToRootContentPages(msg: BackgroundMessage): void {
 }
 
 export async function sendToOneContentPage(msg: BackgroundMessage) {
-  async function getBestContentPort(): Promise<chrome.runtime.Port|null> {
-
-    const [activeTab] = await chrome.tabs.query({
-      active: true, lastFocusedWindow: true
-    });
-
-    // sorted for consistency
-    const keys = Object.keys(content_ports)
-      .filter(k => k.startsWith('azad_inject:'))
-      .sort((a,b) => {
-        if (a>b) { return 1; }
-        else if (b>a) { return -1; }
-        else { return 0; }
-      });
-
-    console.log('getBestContentPort() keys:', keys);
-    const ports = keys.map(k => content_ports[k]);
-
-    for (const port of ports) {
-      const sender: chrome.runtime.MessageSender = port.sender!;
-      const tab: chrome.tabs.Tab = sender.tab!;
-
-      try {
-        if (activeTab && tab.id == activeTab.id ) {
-          return port;
-        }
-      } catch (ex) {
-        console.warn(ex);
-      }
-    }
-
-    return ports.at(0) ?? null;
-  }
-
-  const target = await getBestContentPort();
+  const target = await getBestContentPortWithKey();
 
   if (target) {
     try {
       console.log(`AZAD_DIAGNOSTICS: sendToOneContentPage sending to target port`);
-      target.postMessage(msg);
+      target.port.postMessage(msg);
     } catch (ex) {
       console.warn(
         'sendToOneContentPage caught', ex, 'when trying to post msg');
@@ -249,6 +293,14 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
       case 'keepalive':
         console.debug('got keepalive');
         break;
+      case 'scrape_complete':
+        if (msg.scrape_id) {
+          const released = scrapeLock.release(msg.scrape_id);
+          console.log(
+            `scrape_complete for ${msg.scrape_id}: lock ${released ? 'released' : 'unchanged'}`
+          );
+        }
+        break;
       case 'transactions':
         console.log('forwarding transactions');
         sendToOneContentPage(msg);
@@ -286,31 +338,80 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
     switch (msg.action) {
       case 'scrape_years':
       case 'scrape_range':
-        await async function() {
+        {
           const table_type = msg.table_type;
-          if (table_type == 'transactions') {
-            const guid = uuidv4();
-            const purpose = 'scrape transactions';
+          const isTransactions = table_type == 'transactions';
+          const guid = isTransactions ? uuidv4() : undefined;
+          const label = describeScrape(msg);
+          const acquired = scrapeLock.tryAcquire(
+            label,
+            isTransactions ? 'transactions' : 'orders',
+            guid,
+          );
 
-            const updatedMsg: BackgroundMessage = {
-              ...msg,
-              action: 'scrape_transactions',
-              client: 'Azad UI',
-              guid: guid
-            };
-
-            const url = '/cpe/yourpayments/transactions';
-
-            iframeWorkerTaskSpecs.set(guid, updatedMsg);
-
-            sendToOneContentPage(
-              {action: 'start_iframe_worker', url, guid, purpose}
+          if (!acquired.ok) {
+            console.warn(
+              `Refusing scrape (${label}): scrape ${acquired.active.id} (${acquired.active.label}) is already running`
             );
-          } else {
-            console.debug('forwarding:', msg);
-            sendToOneContentPage(msg);
+            postControlMessage({
+              action: 'scrape_refused',
+              active_label: acquired.active.label,
+            });
+            break;
           }
-        }();
+
+          const scrapeId = acquired.scrape.id;
+          const target = await getBestContentPortWithKey();
+
+          if (!target) {
+            console.warn(
+              `AZAD_DIAGNOSTICS: no appropriate content page port found for scrape ${scrapeId}; releasing lock`
+            );
+            scrapeLock.release(scrapeId);
+            break;
+          }
+
+          if (!scrapeLock.bindPort(scrapeId, target.key)) {
+            console.log(
+              `scrape ${scrapeId} was cleared before dispatch; not starting`
+            );
+            break;
+          }
+
+          try {
+            if (isTransactions && guid) {
+              const purpose = 'scrape transactions';
+
+              const updatedMsg: ScrapeMessage = {
+                ...msg,
+                action: 'scrape_transactions',
+                client: 'Azad UI',
+                guid: guid,
+                scrape_id: scrapeId,
+              };
+
+              const url = '/cpe/yourpayments/transactions';
+
+              iframeWorkerTaskSpecs.set(guid, updatedMsg);
+
+              target.port.postMessage(
+                {action: 'start_iframe_worker', url, guid, purpose}
+              );
+            } else {
+              const taggedMsg: ScrapeMessage = {
+                ...msg,
+                scrape_id: scrapeId,
+              };
+              console.debug('forwarding:', taggedMsg);
+              target.port.postMessage(taggedMsg);
+            }
+          } catch (ex) {
+            console.warn(
+              'handleMessageFromControl caught', ex, 'when dispatching scrape; releasing lock'
+            );
+            scrapeLock.release(scrapeId);
+          }
+        }
 
         break;
       case 'check_feature_authorized':
@@ -335,7 +436,20 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
         broadcastToRootContentPages(msg);
         break;
       case 'abort':
-        broadcastToRootContentPages(msg);
+        {
+          const previous = scrapeLock.forceClear();
+          console.log(
+            'abort received: scrape lock cleared',
+            previous ? `(was ${previous.id}: ${previous.label})` : '(was idle)'
+          );
+          broadcastToRootContentPages(msg);
+          if (previous?.iframeGuid) {
+            broadcastToRootContentPages({
+              action: 'remove_iframe_worker',
+              guid: previous.iframeGuid,
+            });
+          }
+        }
         break;
       default:
         console.warn('unknown action: ' + (msg as BackgroundMessage).action);
@@ -373,6 +487,12 @@ function registerConnectionListener() {
             if (key != null && typeof(key) != 'undefined') {
               console.log('removing disconnected port', key);
               delete content_ports[key];
+              const released = scrapeLock.releaseForPort(key);
+              if (released) {
+                console.log(
+                  `released scrape lock ${released.id} (${released.label}) on port disconnect`
+                );
+              }
             }
           });
 
@@ -384,6 +504,22 @@ function registerConnectionListener() {
         break;
       case 'azad_control':
         control_port = port;
+
+        port.onDisconnect.addListener(() => {
+          if (control_port === port) {
+            control_port = null;
+          }
+        });
+
+        {
+          const active = scrapeLock.current();
+          if (active) {
+            postControlMessage({
+              action: 'scrape_status',
+              active_label: active.label,
+            });
+          }
+        }
 
         port.onMessage.addListener(async (msg) => {
           handleMessageFromControl(msg as BackgroundMessage);

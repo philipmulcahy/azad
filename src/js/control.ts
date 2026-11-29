@@ -17,6 +17,7 @@ interface BackgroundMessage {
   };
   purpose?: string;
   authorisation_status?: boolean;
+  active_label?: string;
 }
 
 $(document).ready(function() {
@@ -119,6 +120,20 @@ function connectToBackground() {
           console.info('control got authorisation_status message');
           const authorised = msg.authorisation_status ?? false;
           handleAuthorisationMessage(authorised);
+        }
+        break;
+      case 'scrape_refused':
+        {
+          const activeLabel = msg.active_label || 'another scrape';
+          console.info('control got scrape_refused message:', activeLabel);
+          activateScrapingUI(activeLabel);
+          updateStateText(`Already scraping ${activeLabel} — click Stop to cancel`);
+        }
+        break;
+      case 'scrape_status':
+        if (msg.active_label) {
+          console.info('control got scrape_status message:', msg.active_label);
+          activateScrapingUI(msg.active_label);
         }
         break;
       default:
@@ -333,6 +348,7 @@ function handleStopClick() {
   if (background_port) {
     background_port.postMessage({action: 'abort'});
   }
+  activateIdle();
   updateStateText('Scrape cancelled');
 }
 

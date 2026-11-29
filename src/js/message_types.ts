@@ -10,7 +10,15 @@ type ControlPortMessageAuth = {
     authorisation_status: boolean;
 }
 
-export type ControlPortMessage = ControlPortMessagePeriods | ControlPortMessageAuth;
+type ControlPortMessageScrapeLock = {
+    action: 'scrape_refused' | 'scrape_status';
+    active_label: string;
+}
+
+export type ControlPortMessage =
+    | ControlPortMessagePeriods
+    | ControlPortMessageAuth
+    | ControlPortMessageScrapeLock;
 
 export interface ControlPort {
     postMessage: (msg: ControlPortMessage) => void;

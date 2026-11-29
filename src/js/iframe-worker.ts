@@ -83,7 +83,7 @@ const IFRAME_CONTAINER_CLASS = 'azad-iframe-worker-container';
 const IFRAME_BOX_ID = 'azad-iframe-box';
 
 export type IframeInstructionMessage =
-  | { action: 'scrape_transactions'; client?: string; start_date?: string; end_date?: string; years?: string[] }
+  | { action: 'scrape_transactions'; client?: string; start_date?: string; end_date?: string; years?: string[]; scrape_id?: string }
   | { action: 'fetch_url'; url: string; xpath: string; guid: string };
 
 export type FetchUrlResponseWithGuid = {
@@ -324,34 +324,48 @@ export async function handleInstructionsResponse(msg: unknown): Promise<void> {
   switch (action) {
     case 'scrape_transactions':
       {
-        if (
-          Object.prototype.hasOwnProperty.call(typedMsg, 'start_date') &&
-          Object.prototype.hasOwnProperty.call(typedMsg, 'end_date')
-        ) {
-          const dateMessage = typedMsg as { start_date: string; end_date: string; client?: string };
-          const startDate = new Date(dateMessage.start_date);
-          const endDate = new Date(dateMessage.end_date);
-          transaction.reallyScrapeAndPublish(
-            ports.getBackgroundPort,
-            startDate,
-            endDate,
-            typedMsg.client ?? '',
-          );
-        } else if (Object.prototype.hasOwnProperty.call(typedMsg, 'years')) {
-          const years = (typedMsg.years as string[]).map(ys => +ys).sort();
-          const minYear = years.at(0)!;
-          const maxYear = years.at(-1)!;
-          const startDate = new Date(minYear, 0);
-          const endDate = new Date(maxYear, 11, 31, 23, 59, 59, 999);
+        const scrapeId = typedMsg.scrape_id;
+        try {
+          if (
+            Object.prototype.hasOwnProperty.call(typedMsg, 'start_date') &&
+            Object.prototype.hasOwnProperty.call(typedMsg, 'end_date')
+          ) {
+            const dateMessage = typedMsg as { start_date: string; end_date: string; client?: string };
+            const startDate = new Date(dateMessage.start_date);
+            const endDate = new Date(dateMessage.end_date);
+            await transaction.reallyScrapeAndPublish(
+              ports.getBackgroundPort,
+              startDate,
+              endDate,
+              typedMsg.client ?? '',
+            );
+          } else if (Object.prototype.hasOwnProperty.call(typedMsg, 'years')) {
+            const years = (typedMsg.years as string[]).map(ys => +ys).sort();
+            const minYear = years.at(0)!;
+            const maxYear = years.at(-1)!;
+            const startDate = new Date(minYear, 0);
+            const endDate = new Date(maxYear, 11, 31, 23, 59, 59, 999);
 
-          await transaction.reallyScrapeAndPublish(
-            ports.getBackgroundPort,
-            startDate,
-            endDate,
-            typedMsg.client ?? '',
-          );
-
-          await removeThisIframe();
+            await transaction.reallyScrapeAndPublish(
+              ports.getBackgroundPort,
+              startDate,
+              endDate,
+              typedMsg.client ?? '',
+            );
+          }
+        } finally {
+          if (scrapeId) {
+            try {
+              const port = await ports.getBackgroundPort();
+              port?.postMessage({
+                action: 'scrape_complete',
+                scrape_id: scrapeId,
+              });
+            } catch (ex) {
+              console.warn('failed to report transaction scrape_complete', ex);
+            }
+          }
+          removeThisIframe();
         }
       }
       break;
