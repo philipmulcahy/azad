@@ -169,6 +169,9 @@ export function removeButton(name: string) {
 export function clearBody(): void {
     Array.from(document.body.children).forEach(
         function(elem: Element) {
+            if (elem.id === 'azad-iframe-box') {
+                return;
+            }
             if( !(
                 elem.hasAttribute('class') &&
                 elem.getAttribute('class')!.includes('order_reporter_') &&

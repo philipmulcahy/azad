@@ -133,11 +133,29 @@ function postControlMessage(message: msg.ControlPortMessage): void {
   }
 }
 
-function publishScrapeState(snapshot: ScrapeSnapshot): void {
-  postControlMessage({
-    action: 'scrape_state',
+function publishScrapeState(
+  snapshot: ScrapeSnapshot,
+  ownerPortKey?: string | null,
+): void {
+  const message = {
+    action: 'scrape_state' as const,
     scrape: snapshot,
-  });
+  };
+
+  postControlMessage(message);
+
+  const portKey =
+    ownerPortKey !== undefined
+      ? ownerPortKey
+      : (scrapes.getActive(snapshot.id)?.portKey() ?? null);
+
+  if (portKey && content_ports[portKey]) {
+    try {
+      content_ports[portKey].postMessage(message);
+    } catch (ex) {
+      console.debug('cannot post scrape_state to content port', ex);
+    }
+  }
 }
 
 function describeScrape(scrapeMsg: ScrapeMessage): string {
@@ -334,12 +352,13 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
         break;
       case 'scrape_complete':
         if (msg.scrape_id) {
+          const ownerPortKey = scrapes.getActive(msg.scrape_id)?.portKey() ?? null;
           const completed = scrapes.complete(msg.scrape_id);
           console.log(
             `scrape_complete for ${msg.scrape_id}: ${completed ? 'COMPLETED' : 'ignored (not active)'}`
           );
           if (completed) {
-            publishScrapeState(completed);
+            publishScrapeState(completed, ownerPortKey);
           }
         }
         break;
@@ -451,6 +470,8 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
             break;
           }
 
+          publishScrapeState(scrape.snapshot(), target.key);
+
           try {
             if (isTransactions && guid) {
               const purpose = 'scrape transactions';
@@ -480,14 +501,14 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
               target.port.postMessage(taggedMsg);
               scrape.markRunning('fetching orders');
             }
-            publishScrapeState(scrape.snapshot());
+            publishScrapeState(scrape.snapshot(), target.key);
           } catch (ex) {
             console.warn(
               'handleMessageFromControl caught', ex, 'when dispatching scrape; failing scrape'
             );
             const failed = scrapes.fail(scrapeId, 'dispatch failed');
             if (failed) {
-              publishScrapeState(failed);
+              publishScrapeState(failed, target.key);
             }
           }
         }
@@ -516,6 +537,7 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
         break;
       case 'abort':
         {
+          const ownerPortKey = scrapes.active()?.portKey() ?? null;
           const aborted = scrapes.abort();
           console.log(
             'abort received: scrape aborted',
@@ -529,7 +551,7 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
             });
           }
           if (aborted) {
-            publishScrapeState(aborted.snapshot);
+            publishScrapeState(aborted.snapshot, ownerPortKey);
           }
         }
         break;
@@ -597,7 +619,10 @@ function registerConnectionListener() {
         {
           const active = scrapes.active();
           if (active) {
-            publishScrapeState(active.snapshot());
+            postControlMessage({
+              action: 'scrape_state',
+              scrape: active.snapshot(),
+            });
           }
         }
 

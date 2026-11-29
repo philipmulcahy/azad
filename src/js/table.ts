@@ -256,13 +256,32 @@ async function addTable(
   });
 }
 
+export function prepareForScrape(
+  statusText: string,
+  showProgressBar: boolean,
+): void {
+  util.clearBody();
+  banner.addBanner(statusText);
+  if (showProgressBar) {
+    addProgressBar();
+  } else {
+    progress_indicator = null;
+  }
+}
+
 async function reallyDisplay(
   entities: azad_entity.IEntity[],
   tableType: string,
   beautiful: boolean,
   getBackgroundPort: ()=>Promise<chrome.runtime.Port | null>,
   client: string,
-): Promise<HTMLTableElement> {
+  shouldRender: () => boolean = () => true,
+): Promise<HTMLTableElement | undefined> {
+  if (!shouldRender()) {
+    console.log(`amazon_order_history_table.reallyDisplay skipping stale render for ${tableType}`);
+    return undefined;
+  }
+
   console.log(`amazon_order_history_table.reallyDisplay starting for ${tableType}`);
 
   if (tableType !== 'transactions') {
@@ -272,7 +291,7 @@ async function reallyDisplay(
   }
 
   util.clearBody();
-  banner.addBanner();
+  banner.addBanner(`Rendering ${tableType}...`);
 
   if (tableType !== 'transactions') {
     addProgressBar();
@@ -302,6 +321,12 @@ async function reallyDisplay(
 
   // Wait for table to be there before doing more html stuff.
   const table = await table_promise;
+
+  if (!shouldRender()) {
+    console.log(`amazon_order_history_table.reallyDisplay dropping stale table for ${tableType}`);
+    return undefined;
+  }
+
   banner.removeBanner();
 
   $( () => {
@@ -365,13 +390,17 @@ function addCsvButton(
   util.addButton(
     title,
     async function() {
-      const table: HTMLTableElement = await display(
+      const table = await display(
         Promise.resolve(entities),
         tableType,
         false,
         getBackgroundPort,
         'Azad UI',
       );
+
+      if (!table) {
+        return;
+      }
 
       const show_totals: boolean = await settings.getBoolean(
         'show_totals_in_csv'
@@ -389,8 +418,15 @@ export async function display(
   beautiful: boolean,
   getBackgroundPort: ()=>Promise<chrome.runtime.Port | null>,
   client: string,
-): Promise<HTMLTableElement> {
+  shouldRender: () => boolean = () => true,
+): Promise<HTMLTableElement | undefined> {
   const entities = await entities_promise;
+
+  if (!shouldRender()) {
+    console.log(`amazon_order_history_table.display dropping stale render for ${tableType}`);
+    return undefined;
+  }
+
   console.log(`amazon_order_history_table.display starting for ${tableType}`);
 
   if (entities.length >= 500 && beautiful) {
@@ -404,12 +440,13 @@ export async function display(
     );
   }
 
-  const table_promise: Promise<HTMLTableElement> = reallyDisplay(
+  const table_promise: Promise<HTMLTableElement | undefined> = reallyDisplay(
     entities,
     tableType,
     beautiful,
     getBackgroundPort,
     client,
+    shouldRender,
   );
 
   console.log(
