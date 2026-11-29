@@ -1,6 +1,6 @@
 /* Copyright(c) 2024 Philip Mulcahy. */
 
-export function addBanner(): void {
+export function addBanner(statusText?: string): void {
   removeBanner();
   const parent = document.body;
   console.log('Adding azad_banner');
@@ -9,6 +9,7 @@ export function addBanner(): void {
   a.setAttribute('title', 'show that we are doing stuff');
   a.innerHTML = `
 <h2>Scraping Amazon order history</h2>
+<div class="azad_banner_status"></div>
 <table>
   <tr>
     <td>
@@ -75,6 +76,16 @@ export function addBanner(): void {
     document.createElement('br'),
     parent.firstChild
   );
+  if (statusText) {
+    updateBannerStatus(statusText);
+  }
+}
+
+export function updateBannerStatus(statusText: string): void {
+  const statusElem = document.body.querySelector('.azad_banner_status');
+  if (statusElem !== null) {
+    statusElem.textContent = statusText;
+  }
 }
 
 export function removeBanner(): void {

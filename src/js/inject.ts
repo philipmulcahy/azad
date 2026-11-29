@@ -4,6 +4,7 @@
 
 import * as azad_order from './order';
 import * as azad_table from './table';
+import * as banner from './banner';
 import {dateToDateIsoString} from './date';
 import * as git_hash from '../generated/git_hash';
 import * as iframeWorker from './iframe-worker';
@@ -12,6 +13,7 @@ import * as periods from './periods';
 import * as pageType from './page_type';
 import * as ports from './ports';
 import * as request_scheduler from './request_scheduler';
+import { ScrapeSnapshot, ScrapeState } from './scrape';
 import * as signin from './signin';
 import * as stats from './statistics';
 import * as transaction from './transaction';
@@ -19,8 +21,63 @@ import * as urls from './url';
 
 let scheduler: request_scheduler.IRequestScheduler | null = null;
 let stats_timeout: NodeJS.Timeout | null = null;
+let activeScrapeId: string | null = null;
 const SITE: string = urls.getSite();
 const _stats = new stats.Statistics();
+
+function isCurrentScrape(scrapeId: string | undefined): boolean {
+  if (!scrapeId) {
+    return true;
+  }
+  return activeScrapeId === scrapeId;
+}
+
+function handleScrapeState(scrape: ScrapeSnapshot): void {
+  const statusText = scrape.progress.phase
+    ? `${scrape.label}: ${scrape.progress.phase}`
+    : scrape.label;
+
+  switch (scrape.state) {
+    case ScrapeState.STARTING:
+      activeScrapeId = scrape.id;
+      azad_table.prepareForScrape(statusText, scrape.kind === 'orders');
+      break;
+    case ScrapeState.RUNNING:
+      if (activeScrapeId !== scrape.id) {
+        activeScrapeId = scrape.id;
+        azad_table.prepareForScrape(statusText, scrape.kind === 'orders');
+      } else {
+        banner.updateBannerStatus(statusText);
+      }
+      break;
+    case ScrapeState.RENDERING:
+      if (activeScrapeId === scrape.id) {
+        banner.updateBannerStatus(statusText);
+      }
+      break;
+    case ScrapeState.COMPLETED:
+      if (activeScrapeId === scrape.id) {
+        activeScrapeId = null;
+      }
+      break;
+    case ScrapeState.ABORTED:
+      if (activeScrapeId === scrape.id) {
+        activeScrapeId = null;
+        banner.updateBannerStatus(`${scrape.label}: cancelled`);
+      }
+      break;
+    case ScrapeState.FAILED:
+      if (activeScrapeId === scrape.id) {
+        activeScrapeId = null;
+        banner.updateBannerStatus(
+          scrape.error
+            ? `${scrape.label}: failed (${scrape.error})`
+            : `${scrape.label}: failed`
+        );
+      }
+      break;
+  }
+}
 
 function getScheduler(): request_scheduler.IRequestScheduler {
   if (!scheduler) {
@@ -87,6 +144,10 @@ async function fetchAndShowOrdersByYears(
       return;
     }
 
+    if (scrapeId && activeScrapeId !== scrapeId) {
+      activeScrapeId = scrapeId;
+    }
+
     const purpose: string = years.join(', ');
     resetScheduler(purpose);
 
@@ -97,7 +158,13 @@ async function fetchAndShowOrdersByYears(
     );
 
     return await azad_table.display(
-      orderPromises, tableType, true, ports.getBackgroundPort, client);
+      orderPromises,
+      tableType,
+      true,
+      ports.getBackgroundPort,
+      client,
+      () => isCurrentScrape(scrapeId),
+    );
   } finally {
     await reportScrapeComplete(scrapeId);
   }
@@ -121,6 +188,10 @@ async function fetchAndShowOrdersByRange(
       return;
     }
 
+    if (scrapeId && activeScrapeId !== scrapeId) {
+      activeScrapeId = scrapeId;
+    }
+
     const purpose: string
       = dateToDateIsoString(start_date)
       + ' -> '
@@ -141,7 +212,13 @@ async function fetchAndShowOrdersByRange(
     );
 
     return await azad_table.display(
-      orders, tableType, beautifulTable, ports.getBackgroundPort, client);
+      orders,
+      tableType,
+      beautifulTable,
+      ports.getBackgroundPort,
+      client,
+      () => isCurrentScrape(scrapeId),
+    );
   } finally {
     await reportScrapeComplete(scrapeId);
   }
@@ -263,7 +340,13 @@ function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknow
     case 'force_logout':
       signin.forceLogOut('https://' + SITE);
       break;
+    case 'scrape_state':
+      if (msg.scrape) {
+        handleScrapeState(msg.scrape as ScrapeSnapshot);
+      }
+      break;
     case 'abort':
+      activeScrapeId = null;
       resetScheduler('aborted');
       break;
     default:
