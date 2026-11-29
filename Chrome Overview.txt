@@ -58,14 +58,21 @@ Feature requests: if there's a github ticket outstanding for the same thing,
 please add your thoughts there rather than making a new one. You can signal
 your sincerity by clear communication and responsiveness to follow-up queries.
 
-Changes 1.16.26
+Changes 1.16.27
 ---------------
+#420 Fixed a couple of race conditions causing many scrapes to stall when they
+     benefit from significant cached result data.
+     Defect introduced in 71fe2120 (2026-08). Credit @sstangle73 for reporting.
 #422 Better/any scraping of US Wholefoods grocery order items, totals and tax.
 #427 More robust capture and scraping of "cooked" html, without static
      allow-list of url patterns.
 #429 Split item.price column into unit and total, because sometimes Amazon
      shows one, and sometimes the other, and we don't want to do multiplication
      or division to potentially misquote Amazon.
+
+Changes 1.16.26
+---------------
+Not used.
 
 Changes 1.16.25
 ---------------
@@ -83,10 +90,6 @@ Changes 1.16.24
      Both parts were contributed in draft form by Eric Jorgensen,
      aka @nebosite, who uses Azad to feed his Budgito tool
      (https://github.com/nebosite/budgito). Thank you Eric!
-
-Changes 1.16.23
----------------
-Not used.
 
 Source Code
 -------------
