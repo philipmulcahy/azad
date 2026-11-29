@@ -7,7 +7,7 @@ import * as crypto from './crypto';
 import * as extpay from './extpay_client';
 import * as msg from './message_types';
 import * as remoteLog from './remote_log';
-import { ScrapeLock } from './scrape_lock';
+import { ScrapeManager, ScrapeSnapshot } from './scrape';
 import * as settings from './settings';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -119,7 +119,7 @@ class IframeWorkerTaskMap {
 }
 
 const iframeWorkerTaskSpecs = new IframeWorkerTaskMap();
-const scrapeLock = new ScrapeLock(uuidv4);
+const scrapes = new ScrapeManager(uuidv4);
 
 function postControlMessage(message: msg.ControlPortMessage): void {
   if (!control_port) {
@@ -131,6 +131,13 @@ function postControlMessage(message: msg.ControlPortMessage): void {
   } catch (ex) {
     console.debug('cannot post message to control port', ex);
   }
+}
+
+function publishScrapeState(snapshot: ScrapeSnapshot): void {
+  postControlMessage({
+    action: 'scrape_state',
+    scrape: snapshot,
+  });
 }
 
 function describeScrape(scrapeMsg: ScrapeMessage): string {
@@ -253,6 +260,7 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
             msg.guid,
             msg,
           );
+          scrapes.active()?.addIframeGuid(msg.guid);
 
           const purpose = msg.purpose ?? 'fetch url';
 
@@ -272,6 +280,37 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
           } catch (ex) {
             console.debug(
               'cannot post stats msg to non-existent control port');
+          }
+        }
+
+        {
+          const active = scrapes.active();
+          const statsMap = msg.statistics as Record<string, number> | undefined;
+          if (active && statsMap) {
+            if (active.kind === 'transactions' && msg.purpose === 'transactions') {
+              const pages = statsMap.PAGE_COUNT ?? 0;
+              const found = statsMap.COMPLETED_COUNT ?? 0;
+              active.updateProgress({
+                phase: `scraping transactions (page ${pages}, ${found} found)`,
+                completed: found,
+              });
+              publishScrapeState(active.snapshot());
+            } else if (active.kind === 'orders' && msg.purpose !== 'transactions') {
+              const completed =
+                (statsMap.COMPLETED_COUNT ?? 0) + (statsMap.CACHE_HIT_COUNT ?? 0);
+              const total =
+                completed +
+                (statsMap.QUEUED_COUNT ?? 0) +
+                (statsMap.RUNNING_COUNT ?? 0);
+              if (total > 0) {
+                active.updateProgress({
+                  phase: `fetching orders (${completed}/${total})`,
+                  completed,
+                  total,
+                });
+                publishScrapeState(active.snapshot());
+              }
+            }
           }
         }
 
@@ -295,17 +334,44 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
         break;
       case 'scrape_complete':
         if (msg.scrape_id) {
-          const released = scrapeLock.release(msg.scrape_id);
+          const completed = scrapes.complete(msg.scrape_id);
           console.log(
-            `scrape_complete for ${msg.scrape_id}: lock ${released ? 'released' : 'unchanged'}`
+            `scrape_complete for ${msg.scrape_id}: ${completed ? 'COMPLETED' : 'ignored (not active)'}`
           );
+          if (completed) {
+            publishScrapeState(completed);
+          }
         }
         break;
       case 'transactions':
         console.log('forwarding transactions');
-        sendToOneContentPage(msg);
+        {
+          const active = scrapes.active();
+          const ownerPortKey = active?.portKey();
+          const ownerPort = ownerPortKey ? content_ports[ownerPortKey] : null;
+          if (active && active.kind === 'transactions') {
+            active.markRendering();
+            publishScrapeState(active.snapshot());
+          }
+          if (ownerPort) {
+            try {
+              ownerPort.postMessage(msg);
+            } catch (ex) {
+              console.warn('failed to post transactions to owning port', ex);
+              sendToOneContentPage(msg);
+            }
+          } else {
+            sendToOneContentPage(msg);
+          }
+        }
         break;
       case 'relay_to_parent':
+        if (
+          msg.msg.action === 'remove_iframe_worker' &&
+          typeof msg.msg.guid === 'string'
+        ) {
+          scrapes.active()?.removeIframeGuid(msg.msg.guid);
+        }
         if (port.sender) {
           relayToParentOfIframe(port.sender, msg);
         }
@@ -343,35 +409,42 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
           const isTransactions = table_type == 'transactions';
           const guid = isTransactions ? uuidv4() : undefined;
           const label = describeScrape(msg);
-          const acquired = scrapeLock.tryAcquire(
+          const started = scrapes.tryStart(
             label,
             isTransactions ? 'transactions' : 'orders',
             guid,
           );
 
-          if (!acquired.ok) {
+          if (!started.ok) {
             console.warn(
-              `Refusing scrape (${label}): scrape ${acquired.active.id} (${acquired.active.label}) is already running`
+              `Refusing scrape (${label}): scrape ${started.active.id} (${started.active.label}) is already running`
             );
             postControlMessage({
               action: 'scrape_refused',
-              active_label: acquired.active.label,
+              active_label: started.active.label,
+              scrape: started.active,
             });
             break;
           }
 
-          const scrapeId = acquired.scrape.id;
+          const scrape = started.scrape;
+          const scrapeId = scrape.id;
+          publishScrapeState(scrape.snapshot());
+
           const target = await getBestContentPortWithKey();
 
           if (!target) {
             console.warn(
-              `AZAD_DIAGNOSTICS: no appropriate content page port found for scrape ${scrapeId}; releasing lock`
+              `AZAD_DIAGNOSTICS: no appropriate content page port found for scrape ${scrapeId}; failing scrape`
             );
-            scrapeLock.release(scrapeId);
+            const failed = scrapes.fail(scrapeId, 'no Amazon tab found');
+            if (failed) {
+              publishScrapeState(failed);
+            }
             break;
           }
 
-          if (!scrapeLock.bindPort(scrapeId, target.key)) {
+          if (!scrapes.getActive(scrapeId) || !scrape.bindPort(target.key)) {
             console.log(
               `scrape ${scrapeId} was cleared before dispatch; not starting`
             );
@@ -397,6 +470,7 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
               target.port.postMessage(
                 {action: 'start_iframe_worker', url, guid, purpose}
               );
+              scrape.markRunning('scraping transactions');
             } else {
               const taggedMsg: ScrapeMessage = {
                 ...msg,
@@ -404,12 +478,17 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
               };
               console.debug('forwarding:', taggedMsg);
               target.port.postMessage(taggedMsg);
+              scrape.markRunning('fetching orders');
             }
+            publishScrapeState(scrape.snapshot());
           } catch (ex) {
             console.warn(
-              'handleMessageFromControl caught', ex, 'when dispatching scrape; releasing lock'
+              'handleMessageFromControl caught', ex, 'when dispatching scrape; failing scrape'
             );
-            scrapeLock.release(scrapeId);
+            const failed = scrapes.fail(scrapeId, 'dispatch failed');
+            if (failed) {
+              publishScrapeState(failed);
+            }
           }
         }
 
@@ -437,17 +516,20 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
         break;
       case 'abort':
         {
-          const previous = scrapeLock.forceClear();
+          const aborted = scrapes.abort();
           console.log(
-            'abort received: scrape lock cleared',
-            previous ? `(was ${previous.id}: ${previous.label})` : '(was idle)'
+            'abort received: scrape aborted',
+            aborted ? `(was ${aborted.snapshot.id}: ${aborted.snapshot.label})` : '(was idle)'
           );
           broadcastToRootContentPages(msg);
-          if (previous?.iframeGuid) {
+          for (const guid of aborted?.iframeGuids ?? []) {
             broadcastToRootContentPages({
               action: 'remove_iframe_worker',
-              guid: previous.iframeGuid,
+              guid,
             });
+          }
+          if (aborted) {
+            publishScrapeState(aborted.snapshot);
           }
         }
         break;
@@ -487,11 +569,12 @@ function registerConnectionListener() {
             if (key != null && typeof(key) != 'undefined') {
               console.log('removing disconnected port', key);
               delete content_ports[key];
-              const released = scrapeLock.releaseForPort(key);
-              if (released) {
+              const failed = scrapes.failForPort(key, 'tab disconnected');
+              if (failed) {
                 console.log(
-                  `released scrape lock ${released.id} (${released.label}) on port disconnect`
+                  `failed scrape ${failed.snapshot.id} (${failed.snapshot.label}) on port disconnect`
                 );
+                publishScrapeState(failed.snapshot);
               }
             }
           });
@@ -512,12 +595,9 @@ function registerConnectionListener() {
         });
 
         {
-          const active = scrapeLock.current();
+          const active = scrapes.active();
           if (active) {
-            postControlMessage({
-              action: 'scrape_status',
-              active_label: active.label,
-            });
+            publishScrapeState(active.snapshot());
           }
         }
 

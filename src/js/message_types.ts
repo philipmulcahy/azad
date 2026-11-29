@@ -1,5 +1,7 @@
 /* Copyright(c) 2023 Philip Mulcahy. */
 
+import { ScrapeSnapshot } from './scrape';
+
 type ControlPortMessagePeriods = {
     action: string;
     periods: number[];
@@ -10,15 +12,22 @@ type ControlPortMessageAuth = {
     authorisation_status: boolean;
 }
 
-type ControlPortMessageScrapeLock = {
-    action: 'scrape_refused' | 'scrape_status';
+type ControlPortMessageScrapeState = {
+    action: 'scrape_state';
+    scrape: ScrapeSnapshot;
+}
+
+type ControlPortMessageScrapeRefused = {
+    action: 'scrape_refused';
     active_label: string;
+    scrape: ScrapeSnapshot;
 }
 
 export type ControlPortMessage =
     | ControlPortMessagePeriods
     | ControlPortMessageAuth
-    | ControlPortMessageScrapeLock;
+    | ControlPortMessageScrapeState
+    | ControlPortMessageScrapeRefused;
 
 export interface ControlPort {
     postMessage: (msg: ControlPortMessage) => void;

@@ -7,6 +7,7 @@ import * as settings from './settings';
 import * as util from './util';
 import * as git_hash from '../generated/git_hash';
 import * as periods from './periods';
+import { ScrapeSnapshot, ScrapeState } from './scrape';
 
 interface BackgroundMessage {
   action: string;
@@ -18,6 +19,7 @@ interface BackgroundMessage {
   purpose?: string;
   authorisation_status?: boolean;
   active_label?: string;
+  scrape?: ScrapeSnapshot;
 }
 
 $(document).ready(function() {
@@ -84,6 +86,32 @@ function pagesShowOnly(button_ids: string[]): void {
   button_ids.forEach( id => $('#' + id).removeClass('hidden') );
 }
 
+function handleScrapeState(scrape: ScrapeSnapshot): void {
+  switch (scrape.state) {
+    case ScrapeState.STARTING:
+    case ScrapeState.RUNNING:
+    case ScrapeState.RENDERING:
+      activateScrapingUI(scrape.label);
+      if (scrape.progress.phase) {
+        updateStateText(`${scrape.label}: ${scrape.progress.phase}`);
+      }
+      break;
+    case ScrapeState.COMPLETED:
+      activateDone(scrape.label);
+      break;
+    case ScrapeState.ABORTED:
+      activateIdle();
+      updateStateText('Scrape cancelled');
+      break;
+    case ScrapeState.FAILED:
+      activateIdle();
+      updateStateText(
+        scrape.error ? `Scrape failed: ${scrape.error}` : 'Scrape failed'
+      );
+      break;
+  }
+}
+
 let background_port: chrome.runtime.Port|null = null;
 function connectToBackground() {
   console.log('connectToBackground');
@@ -104,15 +132,6 @@ function connectToBackground() {
           .map(([k,v]) => {return k + ':' + v;})
           .join('; ');
           $('#azad_statistics').text(text);
-          if (
-            (
-              msg.statistics.QUEUED_COUNT + msg.statistics.RUNNING_COUNT
-            ) > 0
-          ) {
-            activateScrapingUI(msg.purpose);
-          } else {
-            activateDone(msg.purpose);
-          }
         }
         break;
       case 'authorisation_status':
@@ -122,18 +141,18 @@ function connectToBackground() {
           handleAuthorisationMessage(authorised);
         }
         break;
+      case 'scrape_state':
+        if (msg.scrape) {
+          console.info('control got scrape_state message:', msg.scrape.state);
+          handleScrapeState(msg.scrape);
+        }
+        break;
       case 'scrape_refused':
         {
           const activeLabel = msg.active_label || 'another scrape';
           console.info('control got scrape_refused message:', activeLabel);
           activateScrapingUI(activeLabel);
           updateStateText(`Already scraping ${activeLabel} — click Stop to cancel`);
-        }
-        break;
-      case 'scrape_status':
-        if (msg.active_label) {
-          console.info('control got scrape_status message:', msg.active_label);
-          activateScrapingUI(msg.active_label);
         }
         break;
       default:
