@@ -41,8 +41,9 @@ function makeXHRTask(
         xhr.onload = (): void => {
           console.debug('got response for', url);
 
-          if (!scheduler.isLive) {
+          if (!scheduler.isLive()) {
             reject('scheduler no longer live');
+            return;
           }
 
           try {

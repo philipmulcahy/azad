@@ -203,7 +203,6 @@ class RequestScheduler {
       async () => {
         this._executeSomeIfPossible();
         this.stats().publish(this._get_background_port, this._purpose);
-        this._checkDone();
       }
     );
   }
@@ -231,23 +230,6 @@ class RequestScheduler {
       } catch (ex) {
         console.warn('task', task_id, 'blew up synchronously: ', ex);
       }
-    }
-  }
-
-  _checkDone(): void {
-    console.debug(
-      '_checkDone: size: ' + this.queue_size() +
-      ', running: ' + this.running_count() +
-      ', completed: ' + this.completed_count()
-    );
-    if (
-      this.queue_size() == 0 &&
-      this.running_count() == 0 &&
-      this.completed_count() > 0 && // make sure we don't kill a brand-new scheduler
-      this._tracker.allDone() // expensive
-    ) {
-      console.log('RequestScheduler._checkDone() succeeded');
-      this.live = false;
     }
   }
 }

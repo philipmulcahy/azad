@@ -351,6 +351,7 @@ async function reallyDisplay(
 
 
 function addProgressBar(): void {
+  lastSeenProgressRatio = -1.0;
   progress_indicator = progress_bar.addProgressBar(document.body);
 }
 
