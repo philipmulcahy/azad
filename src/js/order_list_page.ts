@@ -22,6 +22,43 @@ type headerPageUrlGenerator = (
   startOrderIndex: number,
 ) => Promise<AttributedUrl>;
 
+// Older years' list pages are cached, but not forever: orders can be archived
+// or modified, and Amazon occasionally re-renders its lists.
+export const LIST_PAGE_CACHE_MAX_AGE_MILLIS = 7 * 24 * 60 * 60 * 1000;
+
+// Arbitrary New Year's rollover grace window (31 days):
+// Order list pagination is NOT static — every new order inserted at the top
+// of a year shifts older orders onto later pages (startIndex=10, 20, ...).
+// Caching pages 1+ for a year that is still receiving orders causes shifted
+// orders to silently vanish when page 0 is fresh and page 1+ is stale.
+// We therefore bypass the cache for the current calendar year, AND during the
+// first 31 days of a new year (i.e. all of January) we also bypass the cache
+// for the previous year so late Dec 31 orders, timezone boundary orders, or
+// post-holiday adjustments aren't hidden by a stale December cache.
+// The 31-day number itself is totally arbitrary — it has nothing to do with
+// the 1/2/3-month UI buttons; it simply means "treat last year as still
+// settling throughout January, then switch it to 7-day caching in February".
+export const RECENT_YEAR_ROLLOVER_GRACE_MILLIS = 31 * 24 * 60 * 60 * 1000;
+
+export type ListPageCachePolicy = {
+  nocache: boolean;
+  maxAgeMillis: number;
+};
+
+export function listPageCachePolicy(
+  year: number,
+  startOrderIndex: number,
+  now: Date = new Date(),
+): ListPageCachePolicy {
+  const graceCutoff = new Date(now.getTime() - RECENT_YEAR_ROLLOVER_GRACE_MILLIS);
+  const recent = year >= graceCutoff.getFullYear();
+
+  return {
+    nocache: startOrderIndex == 0 || recent,
+    maxAgeMillis: LIST_PAGE_CACHE_MAX_AGE_MILLIS,
+  };
+}
+
 async function get_page_of_headers(
   site: string,
   year: number,
@@ -33,8 +70,8 @@ async function get_page_of_headers(
   const url = aUrl.url;
   const urlTemplate = aUrl.template;
   const pageReadyXpath = '//*[contains(@class, "yohtmlc-order-id")]';
-  const nocache = start_order_number == 0;
-  const priority = nocache ? '00000' : '2';
+  const cachePolicy = listPageCachePolicy(year, start_order_number);
+  const priority = start_order_number == 0 ? '00000' : '2';
 
   const pdp = request.makeAsyncDynamicRequest(
     url,
@@ -43,8 +80,15 @@ async function get_page_of_headers(
     pageReadyXpath,
     scheduler,
     priority,
-    nocache,
+    cachePolicy.nocache,
     `order_list_page.get_page_of_headers: ${start_order_number}`,  // context
+    {
+      maxAgeMillis: cachePolicy.maxAgeMillis,
+      // A page with zero order cards may just be one that failed to render in
+      // time; never cache it so later scrapes can try again.
+      shouldCache: (pageData: OrderHeaderPageData) =>
+        pageData.headers.length > 0,
+    },
   ) as Promise<OrderHeaderPageData>;
 
   try {
