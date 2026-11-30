@@ -25,7 +25,7 @@ export interface CachePolicy<T> {
 
 function makeXHRTask(
   url: string,
-  scheduler: request_scheduler.IRequestScheduler, 
+  scheduler: request_scheduler.IRequestScheduler,
 ): IFetcher {
   return {
     execute: () => {
@@ -203,7 +203,7 @@ class AzadRequest<T> {
   }
 
   key(): string {
-    return `${this._request_type}#${this._url}`; 
+    return `${this._request_type}#${this._url}`;
   }
 
   state(): base.State { return this._state; }
