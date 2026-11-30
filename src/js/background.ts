@@ -367,7 +367,7 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
               if (
                 total > 0 &&
                 active.updateProgress({
-                  phase: `fetching orders (${completed}/${total})`,
+                  phase: `fetching ${active.tableType} (${completed}/${total} requests complete)`,
                   completed,
                   total,
                 })
@@ -467,7 +467,7 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
       case 'scrape_years':
       case 'scrape_range':
         {
-          const table_type = msg.table_type;
+          const table_type = msg.table_type || 'orders';
           const isTransactions = table_type == 'transactions';
           const guid = isTransactions ? uuidv4() : undefined;
           const label = describeScrape(msg);
@@ -475,6 +475,7 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
             label,
             isTransactions ? 'transactions' : 'orders',
             guid,
+            table_type,
           );
 
           if (!started.ok) {
@@ -548,7 +549,7 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
               };
               console.debug('forwarding:', taggedMsg);
               target.port.postMessage(taggedMsg);
-              scrape.markRunning('fetching orders');
+              scrape.markRunning(`fetching ${scrape.tableType}`);
             }
             publishScrapeState(scrape.snapshot(), target.key);
           } catch (ex) {
