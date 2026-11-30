@@ -59,6 +59,7 @@ export class Scrape {
   readonly id: string;
   readonly label: string;
   readonly kind: ScrapeKind;
+  readonly tableType: string;
   readonly startedAt: number;
 
   private _state: ScrapeState = ScrapeState.STARTING;
@@ -75,10 +76,12 @@ export class Scrape {
     kind: ScrapeKind,
     clock: () => number = () => Date.now(),
     iframeGuid?: string,
+    tableType?: string,
   ) {
     this.id = id;
     this.label = label;
     this.kind = kind;
+    this.tableType = tableType ?? kind;
     this._clock = clock;
     const now = this._clock();
     this.startedAt = now;
@@ -87,7 +90,7 @@ export class Scrape {
     if (iframeGuid !== undefined) {
       this._iframeGuids.add(iframeGuid);
     }
-    console.log('Scrape', this._state, this.id, this.label, this.kind);
+    console.log('Scrape', this._state, this.id, this.label, this.tableType);
   }
 
   private changeState(newState: ScrapeState, detail?: string): void {
@@ -308,6 +311,7 @@ export class ScrapeManager {
     label: string,
     kind: ScrapeKind,
     iframeGuid?: string,
+    tableType?: string,
   ): StartScrapeResult {
     const expired = this.expireIfStale();
 
@@ -321,6 +325,7 @@ export class ScrapeManager {
       kind,
       this._clock,
       iframeGuid,
+      tableType,
     );
 
     this._active = scrape;
