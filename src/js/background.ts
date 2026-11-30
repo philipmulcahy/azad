@@ -9,6 +9,7 @@ import * as msg from './message_types';
 import * as remoteLog from './remote_log';
 import { ClearedScrapeResult, ScrapeManager, ScrapeSnapshot } from './scrape';
 import * as settings from './settings';
+import * as tabPorts from './tab_ports';
 import { v4 as uuidv4 } from 'uuid';
 
 export interface FetchUrlMessage {
@@ -283,21 +284,33 @@ export async function sendToOneContentPage(msg: BackgroundMessage) {
   }
 }
 
+function sendToContentPageInSameTab(
+  sender: chrome.runtime.MessageSender | undefined,
+  msg: BackgroundMessage,
+): void {
+  const target = tabPorts.rootPortsInTab(content_ports, sender?.tab?.id)[0];
+
+  if (!target) {
+    console.warn(
+      'sendToContentPageInSameTab: no content page in tab',
+      sender?.tab?.id, '- falling back to active tab'
+    );
+    void sendToOneContentPage(msg);
+    return;
+  }
+
+  try {
+    target.postMessage(msg);
+  } catch (ex) {
+    console.warn('sendToContentPageInSameTab caught', ex);
+  }
+}
+
 async function relayToParentOfIframe(
   sender: chrome.runtime.MessageSender,
   msg: RelayToParentMessage,
 ) {
-  const tabId = sender?.tab?.id?.toString() ?? '?';
-
-  const rootKeys = Object.keys(content_ports)
-      .filter(k => k.startsWith('azad_inject:'));
-
-  const rootPorts = rootKeys.map(k => content_ports[k]);
-
-  const sameTabPorts = rootPorts.filter(
-    p => (p.sender?.tab?.id?.toString() ?? '?') == tabId);
-
-  const target = sameTabPorts[0] ?? null;
+  const target = tabPorts.rootPortsInTab(content_ports, sender?.tab?.id)[0] ?? null;
   if (target) {
     const nestedMsg = msg.msg;
     console.log('relaying msg to parent', nestedMsg.action, nestedMsg);
@@ -323,7 +336,7 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
 
           const purpose = msg.purpose ?? 'fetch url';
 
-          sendToOneContentPage({
+          sendToContentPageInSameTab(port.sender, {
             action: 'start_iframe_worker',
             guid: msg.guid,
             url: msg.url,
@@ -420,10 +433,10 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
               ownerPort.postMessage(msg);
             } catch (ex) {
               console.warn('failed to post transactions to owning port', ex);
-              sendToOneContentPage(msg);
+              sendToContentPageInSameTab(port.sender, msg);
             }
           } else {
-            sendToOneContentPage(msg);
+            sendToContentPageInSameTab(port.sender, msg);
           }
         }
         break;
