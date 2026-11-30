@@ -10,7 +10,7 @@ import {
 } from '../../js/scrape';
 
 describe('Scrape state machine', () => {
-  test('transitions STARTING -> RUNNING -> RENDERING -> COMPLETED and updates heartbeat', () => {
+  test('transitions STARTING -> RUNNING -> COMPLETED and updates heartbeat', () => {
     let now = 1000;
     const scrape = new Scrape('s-1', '2025', 'orders', () => now);
 
@@ -33,10 +33,6 @@ describe('Scrape state machine', () => {
       total: 50,
     });
     expect(scrape.snapshot().lastHeartbeatAt).toBe(2000);
-
-    now = 2500;
-    expect(scrape.markRendering()).toBe(true);
-    expect(scrape.state()).toBe(ScrapeState.RENDERING);
 
     now = 3000;
     expect(scrape.complete()).toBe(true);
@@ -146,5 +142,73 @@ describe('ScrapeManager', () => {
     expect(failed?.snapshot.state).toBe(ScrapeState.FAILED);
     expect(failed?.snapshot.error).toBe('tab disconnected');
     expect(manager.active()).toBeNull();
+  });
+
+  test('updateProgress only advances heartbeat when progress changes', () => {
+    let now = 1000;
+    const scrape = new Scrape('s-hb', '2025', 'orders', () => now);
+    scrape.markRunning('fetching orders');
+    expect(scrape.lastHeartbeatAt()).toBe(1000);
+
+    now = 3000;
+    expect(scrape.updateProgress({ completed: 5, total: 20 })).toBe(true);
+    expect(scrape.lastHeartbeatAt()).toBe(3000);
+
+    // Repeating the same counts does not refresh the heartbeat.
+    now = 5000;
+    expect(scrape.updateProgress({ completed: 5, total: 20 })).toBe(false);
+    expect(scrape.lastHeartbeatAt()).toBe(3000);
+
+    // Advancing counts refreshes the heartbeat.
+    now = 7000;
+    expect(scrape.updateProgress({ completed: 6, total: 20 })).toBe(true);
+    expect(scrape.lastHeartbeatAt()).toBe(7000);
+  });
+
+  test('expireIfStale fails stale RUNNING scrape', () => {
+    let now = 0;
+    const manager = new ScrapeManager(undefined, () => now, 10_000);
+
+    const started = manager.tryStart('2025', 'transactions', 'tx-1');
+    if (!('scrape' in started)) {
+      return;
+    }
+    started.scrape.bindPort('port-A');
+    started.scrape.markRunning('scraping transactions');
+
+    now = 9_999;
+    expect(manager.expireIfStale()).toBeNull();
+
+    now = 10_000;
+    const expired = manager.expireIfStale();
+    expect(expired).not.toBeNull();
+    expect(expired?.snapshot.state).toBe(ScrapeState.FAILED);
+    expect(expired?.snapshot.error).toBe('timed out waiting for progress');
+    expect(expired?.iframeGuids).toEqual(['tx-1']);
+    expect(expired?.ownerPortKey).toBe('port-A');
+    expect(manager.active()).toBeNull();
+  });
+
+  test('tryStart lazily expires a stale scrape and starts the new one', () => {
+    let now = 1_000;
+    const manager = new ScrapeManager(undefined, () => now, 10_000);
+
+    const first = manager.tryStart('2025', 'orders', 'iframe-1');
+    if (!('scrape' in first)) {
+      return;
+    }
+    first.scrape.bindPort('port-A');
+
+    now = 11_000;
+    const second = manager.tryStart('2026', 'orders');
+    expect(second.ok).toBe(true);
+    if (!('scrape' in second)) {
+      return;
+    }
+    expect(second.scrape.label).toBe('2026');
+    expect(second.expired?.snapshot.id).toBe(first.scrape.id);
+    expect(second.expired?.snapshot.state).toBe(ScrapeState.FAILED);
+    expect(second.expired?.iframeGuids).toEqual(['iframe-1']);
+    expect(second.expired?.ownerPortKey).toBe('port-A');
   });
 });

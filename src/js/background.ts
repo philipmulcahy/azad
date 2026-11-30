@@ -7,7 +7,7 @@ import * as crypto from './crypto';
 import * as extpay from './extpay_client';
 import * as msg from './message_types';
 import * as remoteLog from './remote_log';
-import { ScrapeManager, ScrapeSnapshot } from './scrape';
+import { ClearedScrapeResult, ScrapeManager, ScrapeSnapshot } from './scrape';
 import * as settings from './settings';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -120,6 +120,47 @@ class IframeWorkerTaskMap {
 
 const iframeWorkerTaskSpecs = new IframeWorkerTaskMap();
 const scrapes = new ScrapeManager(uuidv4);
+const SCRAPE_WATCHDOG_INTERVAL_MS = 10_000;
+let scrapeWatchdogTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopScrapeWatchdog(): void {
+  if (scrapeWatchdogTimer !== null) {
+    clearInterval(scrapeWatchdogTimer);
+    scrapeWatchdogTimer = null;
+  }
+}
+
+function handleExpiredScrape(expired: ClearedScrapeResult): void {
+  console.warn(
+    `scrape ${expired.snapshot.id} (${expired.snapshot.label}) timed out waiting for progress`
+  );
+  for (const guid of expired.iframeGuids) {
+    broadcastToRootContentPages({
+      action: 'remove_iframe_worker',
+      guid,
+    });
+  }
+  publishScrapeState(expired.snapshot, expired.ownerPortKey);
+}
+
+function ensureScrapeWatchdog(): void {
+  if (scrapeWatchdogTimer !== null) {
+    return;
+  }
+
+  scrapeWatchdogTimer = setInterval(() => {
+    if (!scrapes.active()) {
+      stopScrapeWatchdog();
+      return;
+    }
+
+    const expired = scrapes.expireIfStale();
+    if (expired) {
+      stopScrapeWatchdog();
+      handleExpiredScrape(expired);
+    }
+  }, SCRAPE_WATCHDOG_INTERVAL_MS);
+}
 
 function postControlMessage(message: msg.ControlPortMessage): void {
   if (!control_port) {
@@ -308,11 +349,14 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
             if (active.kind === 'transactions' && msg.purpose === 'transactions') {
               const pages = statsMap.PAGE_COUNT ?? 0;
               const found = statsMap.COMPLETED_COUNT ?? 0;
-              active.updateProgress({
-                phase: `scraping transactions (page ${pages}, ${found} found)`,
-                completed: found,
-              });
-              publishScrapeState(active.snapshot());
+              if (
+                active.updateProgress({
+                  phase: `scraping transactions (page ${pages}, ${found} found)`,
+                  completed: found,
+                })
+              ) {
+                publishScrapeState(active.snapshot());
+              }
             } else if (active.kind === 'orders' && msg.purpose !== 'transactions') {
               const completed =
                 (statsMap.COMPLETED_COUNT ?? 0) + (statsMap.CACHE_HIT_COUNT ?? 0);
@@ -320,12 +364,14 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
                 completed +
                 (statsMap.QUEUED_COUNT ?? 0) +
                 (statsMap.RUNNING_COUNT ?? 0);
-              if (total > 0) {
+              if (
+                total > 0 &&
                 active.updateProgress({
                   phase: `fetching orders (${completed}/${total})`,
                   completed,
                   total,
-                });
+                })
+              ) {
                 publishScrapeState(active.snapshot());
               }
             }
@@ -358,6 +404,7 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
             `scrape_complete for ${msg.scrape_id}: ${completed ? 'COMPLETED' : 'ignored (not active)'}`
           );
           if (completed) {
+            stopScrapeWatchdog();
             publishScrapeState(completed, ownerPortKey);
           }
         }
@@ -368,10 +415,6 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
           const active = scrapes.active();
           const ownerPortKey = active?.portKey();
           const ownerPort = ownerPortKey ? content_ports[ownerPortKey] : null;
-          if (active && active.kind === 'transactions') {
-            active.markRendering();
-            publishScrapeState(active.snapshot());
-          }
           if (ownerPort) {
             try {
               ownerPort.postMessage(msg);
@@ -446,8 +489,13 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
             break;
           }
 
+          if (started.expired) {
+            handleExpiredScrape(started.expired);
+          }
+
           const scrape = started.scrape;
           const scrapeId = scrape.id;
+          ensureScrapeWatchdog();
           publishScrapeState(scrape.snapshot());
 
           const target = await getBestContentPortWithKey();
@@ -457,6 +505,7 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
               `AZAD_DIAGNOSTICS: no appropriate content page port found for scrape ${scrapeId}; failing scrape`
             );
             const failed = scrapes.fail(scrapeId, 'no Amazon tab found');
+            stopScrapeWatchdog();
             if (failed) {
               publishScrapeState(failed);
             }
@@ -507,6 +556,7 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
               'handleMessageFromControl caught', ex, 'when dispatching scrape; failing scrape'
             );
             const failed = scrapes.fail(scrapeId, 'dispatch failed');
+            stopScrapeWatchdog();
             if (failed) {
               publishScrapeState(failed, target.key);
             }
@@ -530,6 +580,7 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
         extpay.display_console();
         break;
       case 'clear_cache':
+        void cachestuff.clearAllCachesInBackground();
         broadcastToRootContentPages(msg);
         break;
       case 'force_logout':
@@ -537,8 +588,8 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
         break;
       case 'abort':
         {
-          const ownerPortKey = scrapes.active()?.portKey() ?? null;
           const aborted = scrapes.abort();
+          stopScrapeWatchdog();
           console.log(
             'abort received: scrape aborted',
             aborted ? `(was ${aborted.snapshot.id}: ${aborted.snapshot.label})` : '(was idle)'
@@ -551,7 +602,7 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
             });
           }
           if (aborted) {
-            publishScrapeState(aborted.snapshot, ownerPortKey);
+            publishScrapeState(aborted.snapshot, aborted.ownerPortKey);
           }
         }
         break;
@@ -593,6 +644,7 @@ function registerConnectionListener() {
               delete content_ports[key];
               const failed = scrapes.failForPort(key, 'tab disconnected');
               if (failed) {
+                stopScrapeWatchdog();
                 console.log(
                   `failed scrape ${failed.snapshot.id} (${failed.snapshot.label}) on port disconnect`
                 );
@@ -737,20 +789,14 @@ async function handleAuthorisationRequest(
 }
 
 function registerVersionUpdateListener() {
-  chrome.runtime.onInstalled.addListener(() => {
+  chrome.runtime.onInstalled.addListener((details) => {
     console.log(
-      'Chrome has told me that either a new version of this extension or a' +
-        ' new version of Chrome has been installed. This might make existing' +
-        " AZAD cache entries incompatible with the new version: let's clear" +
-        ' them out.'
+      `Chrome onInstalled (${details.reason}): clearing AZAD cache entries` +
+        ' directly from background storage so existing cached data cannot' +
+        ' conflict with the new version.'
     );
 
-    // The (big) problem with this implementation is that the cache used to be
-    // in the Amazon sites' cache areas (#231), the legacy of which means we
-    // can only get to them when we've got an injected tab open.
-    // Until we do the clearance from the background worker, users will
-    // sometimes need to manually clear their caches.
-    broadcastToRootContentPages({ action: 'clear_cache' });
+    void cachestuff.clearAllCachesInBackground();
   });
 }
 

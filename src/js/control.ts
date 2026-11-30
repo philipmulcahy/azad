@@ -90,7 +90,6 @@ function handleScrapeState(scrape: ScrapeSnapshot): void {
   switch (scrape.state) {
     case ScrapeState.STARTING:
     case ScrapeState.RUNNING:
-    case ScrapeState.RENDERING:
       activateScrapingUI(scrape.label);
       if (scrape.progress.phase) {
         updateStateText(`${scrape.label}: ${scrape.progress.phase}`);

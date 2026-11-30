@@ -50,11 +50,6 @@ function handleScrapeState(scrape: ScrapeSnapshot): void {
         banner.updateBannerStatus(statusText);
       }
       break;
-    case ScrapeState.RENDERING:
-      if (activeScrapeId === scrape.id) {
-        banner.updateBannerStatus(statusText);
-      }
-      break;
     case ScrapeState.COMPLETED:
       if (activeScrapeId === scrape.id) {
         activeScrapeId = null;

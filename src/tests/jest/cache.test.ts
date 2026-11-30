@@ -70,4 +70,28 @@ describe('cache operations', () => {
     expect(other_child_parent!.a).toEqual('A');
   });
 
+  test('clearAllCachesInBackground clears only AZAD_ keys', async () => {
+    const backing = new Map<string, unknown>([
+      ['AZAD_REQUESTSCHEDULER_k1', 'v1'],
+      ['AZAD_TRANSACTIONS_k2', 'v2'],
+      ['AZAD_PERIODS_k3', 'v3'],
+      ['Azad_StrategyStats_global', 'keep-stats'],
+      ['azad_table_type', 'orders'],
+    ]);
+
+    const mockStore = {
+      get: async (k: string) => backing.get(k) ?? null,
+      keys: async () => [...backing.keys()],
+      set: async (k: string, v: unknown) => { backing.set(k, v); },
+      remove: async (k: string) => { backing.delete(k); },
+    };
+
+    const removed = await cachestuff.clearAllCachesInBackground(mockStore);
+    expect(removed).toBe(3);
+    expect([...backing.keys()].sort()).toEqual([
+      'Azad_StrategyStats_global',
+      'azad_table_type',
+    ]);
+  });
+
 });

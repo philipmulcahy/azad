@@ -2,14 +2,31 @@
 
 'use strict';
 
+export const DEFAULT_STALE_TIMEOUT_MS = 90_000;
+
 export enum ScrapeState {
   STARTING = 'STARTING',
   RUNNING = 'RUNNING',
-  RENDERING = 'RENDERING',
   COMPLETED = 'COMPLETED',
   ABORTED = 'ABORTED',
   FAILED = 'FAILED',
 }
+
+/*
+               [STARTING]
+                 │  │  │
+     ╭───────────╯  │  ╰──────────────┬───────────────╮
+     │              v                 │               │
+     │           RUNNING ◄──╮         │               │
+     │            │ │ │  │  │         │               │
+     │            │ │ │  ╰──╯         │               │
+     │            │ │ │ (progress)    │               │
+     │            │ │ │               │               │
+     │            │ │ ╰───────────────┼───────────────┤
+     │            │ ╰─────────────────┤               │
+     v            v                   v               v
+     ╰──────►(COMPLETED)          (ABORTED)        (FAILED)
+*/
 
 export type ScrapeKind = 'orders' | 'transactions';
 
@@ -70,14 +87,40 @@ export class Scrape {
     if (iframeGuid !== undefined) {
       this._iframeGuids.add(iframeGuid);
     }
+    console.log('Scrape', this._state, this.id, this.label, this.kind);
+  }
+
+  private changeState(newState: ScrapeState, detail?: string): void {
+    if (detail) {
+      console.log(
+        'Scrape', this._state, '->', newState, this.id, this.label, detail
+      );
+    } else {
+      console.log(
+        'Scrape', this._state, '->', newState, this.id, this.label
+      );
+    }
+    this._state = newState;
   }
 
   state(): ScrapeState {
     return this._state;
   }
 
+  lastHeartbeatAt(): number {
+    return this._lastHeartbeatAt;
+  }
+
   isActive(): boolean {
     return !isTerminalState(this._state);
+  }
+
+  isStale(staleTimeoutMs: number = DEFAULT_STALE_TIMEOUT_MS): boolean {
+    if (!this.isActive()) {
+      return false;
+    }
+
+    return (this._clock() - this._lastHeartbeatAt) >= staleTimeoutMs;
   }
 
   portKey(): string | null {
@@ -112,7 +155,7 @@ export class Scrape {
       return false;
     }
 
-    this._state = ScrapeState.RUNNING;
+    this.changeState(ScrapeState.RUNNING, phase);
     this._lastHeartbeatAt = this._clock();
     if (phase !== undefined) {
       this._progress = { ...this._progress, phase };
@@ -125,29 +168,37 @@ export class Scrape {
       return false;
     }
 
-    if (this._state === ScrapeState.STARTING) {
-      this._state = ScrapeState.RUNNING;
+    const wasStarting = this._state === ScrapeState.STARTING;
+    const nextPhase = progress.phase ?? this._progress.phase;
+    const nextCompleted =
+      progress.completed !== undefined
+        ? progress.completed
+        : this._progress.completed;
+    const nextTotal =
+      progress.total !== undefined
+        ? progress.total
+        : this._progress.total;
+
+    const changed =
+      wasStarting ||
+      nextPhase !== this._progress.phase ||
+      nextCompleted !== this._progress.completed ||
+      nextTotal !== this._progress.total;
+
+    if (!changed) {
+      return false;
+    }
+
+    if (wasStarting) {
+      this.changeState(ScrapeState.RUNNING, nextPhase);
     }
 
     this._lastHeartbeatAt = this._clock();
     this._progress = {
-      ...this._progress,
-      ...progress,
+      phase: nextPhase,
+      ...(nextCompleted !== undefined ? { completed: nextCompleted } : {}),
+      ...(nextTotal !== undefined ? { total: nextTotal } : {}),
     };
-    return true;
-  }
-
-  markRendering(): boolean {
-    if (
-      this._state !== ScrapeState.STARTING &&
-      this._state !== ScrapeState.RUNNING
-    ) {
-      return false;
-    }
-
-    this._state = ScrapeState.RENDERING;
-    this._lastHeartbeatAt = this._clock();
-    this._progress = { ...this._progress, phase: 'rendering table' };
     return true;
   }
 
@@ -156,7 +207,7 @@ export class Scrape {
       return false;
     }
 
-    this._state = ScrapeState.COMPLETED;
+    this.changeState(ScrapeState.COMPLETED);
     this._lastHeartbeatAt = this._clock();
     this._progress = { ...this._progress, phase: 'complete' };
     return true;
@@ -167,7 +218,7 @@ export class Scrape {
       return false;
     }
 
-    this._state = ScrapeState.ABORTED;
+    this.changeState(ScrapeState.ABORTED);
     this._lastHeartbeatAt = this._clock();
     this._progress = { ...this._progress, phase: 'cancelled' };
     return true;
@@ -178,7 +229,7 @@ export class Scrape {
       return false;
     }
 
-    this._state = ScrapeState.FAILED;
+    this.changeState(ScrapeState.FAILED, reason);
     this._error = reason;
     this._lastHeartbeatAt = this._clock();
     this._progress = { ...this._progress, phase: 'failed' };
@@ -199,27 +250,31 @@ export class Scrape {
   }
 }
 
-export type StartScrapeResult =
-  | { ok: true; scrape: Scrape }
-  | { ok: false; active: ScrapeSnapshot };
-
 export interface ClearedScrapeResult {
   snapshot: ScrapeSnapshot;
   iframeGuids: string[];
+  ownerPortKey: string | null;
 }
+
+export type StartScrapeResult =
+  | { ok: true; scrape: Scrape; expired?: ClearedScrapeResult }
+  | { ok: false; active: ScrapeSnapshot };
 
 export class ScrapeManager {
   private _active: Scrape | null = null;
   private _nextSeq = 0;
   private _idGenerator: () => string;
   private _clock: () => number;
+  private _staleTimeoutMs: number;
 
   constructor(
     idGenerator?: () => string,
     clock: () => number = () => Date.now(),
+    staleTimeoutMs: number = DEFAULT_STALE_TIMEOUT_MS,
   ) {
     this._idGenerator = idGenerator ?? (() => `scrape-${++this._nextSeq}`);
     this._clock = clock;
+    this._staleTimeoutMs = staleTimeoutMs;
   }
 
   active(): Scrape | null {
@@ -233,11 +288,29 @@ export class ScrapeManager {
     return null;
   }
 
+  expireIfStale(): ClearedScrapeResult | null {
+    if (
+      this._active === null ||
+      !this._active.isStale(this._staleTimeoutMs)
+    ) {
+      return null;
+    }
+
+    const scrape = this._active;
+    const iframeGuids = scrape.iframeGuids();
+    const ownerPortKey = scrape.portKey();
+    scrape.fail('timed out waiting for progress');
+    this._active = null;
+    return { snapshot: scrape.snapshot(), iframeGuids, ownerPortKey };
+  }
+
   tryStart(
     label: string,
     kind: ScrapeKind,
     iframeGuid?: string,
   ): StartScrapeResult {
+    const expired = this.expireIfStale();
+
     if (this._active !== null && this._active.isActive()) {
       return { ok: false, active: this._active.snapshot() };
     }
@@ -251,7 +324,7 @@ export class ScrapeManager {
     );
 
     this._active = scrape;
-    return { ok: true, scrape };
+    return expired ? { ok: true, scrape, expired } : { ok: true, scrape };
   }
 
   complete(id: string): ScrapeSnapshot | null {
@@ -283,9 +356,10 @@ export class ScrapeManager {
 
     const scrape = this._active;
     const iframeGuids = scrape.iframeGuids();
+    const ownerPortKey = scrape.portKey();
     scrape.fail(reason);
     this._active = null;
-    return { snapshot: scrape.snapshot(), iframeGuids };
+    return { snapshot: scrape.snapshot(), iframeGuids, ownerPortKey };
   }
 
   abort(): ClearedScrapeResult | null {
@@ -295,8 +369,9 @@ export class ScrapeManager {
 
     const scrape = this._active;
     const iframeGuids = scrape.iframeGuids();
+    const ownerPortKey = scrape.portKey();
     scrape.abort();
     this._active = null;
-    return { snapshot: scrape.snapshot(), iframeGuids };
+    return { snapshot: scrape.snapshot(), iframeGuids, ownerPortKey };
   }
 }

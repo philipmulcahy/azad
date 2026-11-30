@@ -296,6 +296,24 @@ interface PackedCacheEntry {
   value: string;
 }
 
+const CACHE_KEY_PREFIX = 'AZAD_';
+
+export async function clearAllCachesInBackground(
+  targetStore?: Store,
+): Promise<number> {
+  const activeStore = targetStore ?? (
+    typeof chrome !== 'undefined' && chrome.storage?.local
+      ? CreateRealStore()
+      : store
+  );
+
+  const keys = await activeStore.keys();
+  const cacheKeys = keys.filter(k => k.startsWith(CACHE_KEY_PREFIX));
+  await Promise.all(cacheKeys.map(k => activeStore.remove(k)));
+  console.log(`Cleared ${cacheKeys.length} AZAD cache entries from background storage`);
+  return cacheKeys.length;
+}
+
 class LocalCacheImpl {
 
   cache_name: string;
@@ -304,7 +322,7 @@ class LocalCacheImpl {
 
   constructor(cache_name: string) {
     this.cache_name = cache_name;
-    this.key_stem = 'AZAD_' + this.cache_name + '_';
+    this.key_stem = CACHE_KEY_PREFIX + this.cache_name + '_';
     this.hit_count = 0;
   }
 
