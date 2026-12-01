@@ -101,21 +101,21 @@ export function orderFromTestData(
     list_doc.body
   );
 
-  const list_elem: HTMLElement = <HTMLElement>(
-    (order_elems as HTMLElement[]).filter(
-      (el: HTMLElement) => {
-        try {
-          return Array(...el.getElementsByTagName('a'))
-            .filter( el => el.hasAttribute('href') )
-            .map( el => el.getAttribute('href') )
-            .map( href => href?.match(/.*orderID=([A-Z0-9-]*).*/) )
-            .filter( match => match )![0]![1] == order_dump.id;
-        } catch(ex) {
-          return null;
-        }
+  const list_elem: HTMLElement | undefined = (order_elems as HTMLElement[]).find(
+    (el: HTMLElement) => {
+      try {
+        return order_header.extractOrderId(el) == order_dump.id;
+      } catch (_ex) {
+        return false;
       }
-    )[0]
+    }
   );
+
+  if (!list_elem) {
+    throw new Error(
+      `could not find order card for ${order_dump.id} in ${path}`
+    );
+  }
 
   const header: order_header.IOrderHeader = order_header.extractOrderHeader(
     list_elem,

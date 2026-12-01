@@ -30,62 +30,63 @@ export function extractOrderHeader(
   }
 }
 
+export function extractOrderId(elem: HTMLElement): string {
+  const strategy0 = function(): string {
+    const id = [
+        ...Array.prototype.slice.call(elem.getElementsByTagName('a'))
+    ].filter( el => el.hasAttribute('href') )
+     .map( el => el.getAttribute('href') )
+     .map( href => href.match(/.*(?:orderID=|orderNumber%3D)([A-Z0-9-]*).*/) )
+     .filter( match => match )[0][1];
+
+    return id.toString();
+  };
+
+  const strategy1 = function(): string|null {
+    const id_node: Node = extraction.findSingleNodeValue(
+      './/a[contains(@class, "a-button-text") and contains(@href, "orderID=")]/text()[normalize-space(.)="Order details"]/parent::*',
+      elem,
+      'unknown order id',
+    );
+
+    const id_elem: HTMLElement = <HTMLElement>id_node;
+    const more_than_id: string|null = id_elem.getAttribute('href');
+
+    if (more_than_id) {
+      const match = more_than_id.match(/.*orderID=([^?]*)/);
+      if (match && match.length > 1) {
+        return match[1];
+      }
+    }
+
+    return null;
+  };
+
+  const strategy2 = function(): string|null {
+    const id_node = extraction.findSingleNodeValue(
+      './/div[contains(@class, "yohtmlc-order-id")]/span[@dir="ltr"]',
+      elem,
+      '2025 order id',
+    );
+
+    const id = id_node.textContent;
+    return id;
+  };
+
+  const id = strategy.firstMatchingStrategy(
+    'reallyExtractOrderHeader',
+    [strategy0, strategy1, strategy2],
+    '???-???????-???????',
+  );
+
+  return id ?? '???';
+}
+
 function reallyExtractOrderHeader(
   elem: HTMLElement,
   list_url: string
 ): IOrderHeader {
-
-  const id = function(): string {
-    const strategy0 = function(): string {
-      const id = [
-          ...Array.prototype.slice.call(elem.getElementsByTagName('a'))
-      ].filter( el => el.hasAttribute('href') )
-       .map( el => el.getAttribute('href') )
-       .map( href => href.match(/.*(?:orderID=|orderNumber%3D)([A-Z0-9-]*).*/) )
-       .filter( match => match )[0][1];
-
-      return id.toString();
-    };
-
-    const strategy1 = function(): string|null {
-      const id_node: Node = extraction.findSingleNodeValue(
-        './/a[contains(@class, "a-button-text") and contains(@href, "orderID=")]/text()[normalize-space(.)="Order details"]/parent::*',
-        elem,
-        'unknown order id',
-      );
-
-      const id_elem: HTMLElement = <HTMLElement>id_node;
-      const more_than_id: string|null = id_elem.getAttribute('href');
-
-      if (more_than_id) {
-        const match = more_than_id.match(/.*orderID=([^?]*)/);
-        if (match && match.length > 1) {
-          return match[1];
-        }
-      }
-
-      return null;
-    };
-
-    const strategy2 = function(): string|null {
-      const id_node = extraction.findSingleNodeValue(
-        './/div[contains(@class, "yohtmlc-order-id")]/span[@dir="ltr"]',
-        elem,
-        '2025 order id',
-      );
-
-      const id = id_node.textContent;
-      return id;
-    };
-
-    const id = strategy.firstMatchingStrategy(
-      'reallyExtractOrderHeader',
-      [strategy0, strategy1, strategy2],
-      '???-???????-???????',
-    );
-
-    return id ?? '???';
-  }();
+  const id = extractOrderId(elem);
 
   const context = 'id:' + id;
 

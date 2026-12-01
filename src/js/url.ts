@@ -62,11 +62,7 @@ export function orderDetailUrlFromListElement(
 }
 
 export function getDefaultOrderDetailUrl(orderId: string, site: string) {
-  const suffix = orderId.startsWith('D') ?
-    '/gp/your-account/order-history/' +
-      'ref=ppx_yo_dt_b_search?opt=ab&search=' + orderId:
-    '/gp/your-account/order-details/' +
-      'ref=oh_aui_or_o01_?ie=UTF8&orderID=' + orderId;
+  const suffix = '/your-orders/order-details?orderID=' + orderId;
   return normalizeUrl(suffix, site);
 }
 

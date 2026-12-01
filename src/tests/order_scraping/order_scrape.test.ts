@@ -207,10 +207,10 @@ async function testOneOrderTarget(
   });
 }
 
-// Commented out to satisfy @typescript-eslint/no-unused-vars unless filters below are active
-// function byOrderId(orderId: string) {
-//   return (target: order_data.ITestTarget) => target.order_id == orderId;
-// }
+// exported to satisfy @typescript-eslint/no-unused-vars unless filters below are active
+export function byOrderId(orderId: string) {
+  return (target: order_data.ITestTarget) => target.order_id == orderId;
+}
 
 async function runAllOrderTests():  Promise<ITestResult[]> {
   const targets = order_data.discoverTestData()
@@ -252,6 +252,7 @@ async function runAllOrderTests():  Promise<ITestResult[]> {
     // .filter(byOrderId('702-7505549-3590660'))  // @belilan
     // .filter(byOrderId('D01-0566133-8319068'))  // @philipmulcahy
     // .filter(byOrderId('D01-1411651-9583045'))  // @philipmulcahy
+    // .filter(byOrderId('D01-1683968-9307841'))  // @philipmulcahy
     // .filter(byOrderId('D01-4607619-0755448'))  // @danniboy
     // .filter(byOrderId('D01-8755888-0539825'))
   ;
