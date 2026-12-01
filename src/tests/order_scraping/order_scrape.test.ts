@@ -252,7 +252,7 @@ async function runAllOrderTests():  Promise<ITestResult[]> {
     // .filter(byOrderId('702-7505549-3590660'))  // @belilan
     // .filter(byOrderId('D01-0566133-8319068'))  // @philipmulcahy
     // .filter(byOrderId('D01-1411651-9583045'))  // @philipmulcahy
-       // .filter(byOrderId('D01-1683968-9307841'))  // @philipmulcahy
+        .filter(byOrderId('D01-1683968-9307841'))  // @philipmulcahy
     // .filter(byOrderId('D01-4607619-0755448'))  // @danniboy
     // .filter(byOrderId('D01-8755888-0539825'))
   ;
