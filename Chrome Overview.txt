@@ -58,6 +58,17 @@ Feature requests: if there's a github ticket outstanding for the same thing,
 please add your thoughts there rather than making a new one. You can signal
 your sincerity by clear communication and responsiveness to follow-up queries.
 
+Changes 1.16.28
+---------------
+#420, #426 All known races fixed.
+     Thank you sstangle73 and @jeff162 for reporting
+     Scrapes have explicit state machine.
+     Concurrent scrapes (and consequent trouble) should no longer be possible.
+     Iframe tasks get sent back to the tab that asked for them even if user has
+     switched to another tab.
+#431, #432 Some digital orders (particularly those with failed payments) showed
+     no title
+
 Changes 1.16.27
 ---------------
 #420 Fixed a couple of race conditions causing many scrapes to stall when they
@@ -81,15 +92,6 @@ Changes 1.16.25
      payment in the Order.payments column. I cannot say I like this feature
      but the masses have spoken, repeatedly and assertively.
 Various npm security fixes.
-
-Changes 1.16.24
----------------
-#417 1) Fixed "Failed to scrape for some .com users"
-        caused by site removing some html used by the extension.
-     2) Ported build scripts to js (from .sh) so that build works on windows.
-     Both parts were contributed in draft form by Eric Jorgensen,
-     aka @nebosite, who uses Azad to feed his Budgito tool
-     (https://github.com/nebosite/budgito). Thank you Eric!
 
 Source Code
 -------------
