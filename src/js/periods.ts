@@ -140,52 +140,40 @@ async function getYearsFromHtml(): Promise<number[]> {
   }
 }
 
+function extractYearsFromOptions(
+  ordersPage: HTMLDocument,
+  xpath: string,
+  readCandidate: (elem: HTMLElement) => string | null,
+): number[] {
+  const snapshot: Node[] = extraction.findMultipleNodeValues(
+    xpath,
+    ordersPage.documentElement,
+  );
+
+  return snapshot
+    .filter((elem): elem is HTMLElement => Boolean(elem && elem.textContent))
+    .map(readCandidate)
+    .filter((s): s is string => s !== null && /^\d+$/.test(s))
+    .map(Number)
+    .filter(year => year >= 2004)
+    .sort();
+}
+
 export function yearsFromDoc(ordersPage: HTMLDocument): number[] {
-  type Strategy = () => number[];
+  const strategy0 = () => extractYearsFromOptions(
+    ordersPage,
+    '//select[@name="orderFilter" or @name="timeFilter"]/option[@value]',
+    elem => elem.textContent!
+      .replace('en', '')  // amazon.fr
+      .replace('nel', '')  // amazon.it
+      .trim(),
+  );
 
-  const  strategy0: Strategy = function() {
-    const snapshot: Node[] = extraction.findMultipleNodeValues(
-      '//select[@name="orderFilter" or @name="timeFilter"]/option[@value]',
-      ordersPage.documentElement,
-    );
-
-    const years = snapshot
-      .filter( elem => elem )  // not null or undefined
-      .filter( elem => elem.textContent )  // text content not null or empty
-      .map(
-        elem => elem!.textContent!
-        .replace('en', '')  // amazon.fr
-        .replace('nel', '')  // amazon.it
-        .trim()
-      )
-      .filter( element => (/^\d+$/).test(element) )
-      .map( (year_string: string) => Number(year_string) )
-      .filter( year => (year >= 2004) )
-      // TODO remove duplicates
-      .sort();
-
-    return years;
-  };
-
-  const  strategy1: Strategy = function() {
-    const snapshot: Node[] = extraction.findMultipleNodeValues(
-      '//select[@id="timeFilterDropdown"]/option',
-      ordersPage.documentElement,
-    );
-
-    const years = snapshot
-      .filter( elem => elem )  // not null or undefined
-      .filter( elem => elem.textContent )  // text content not null or empty
-      .filter( elem => (elem as HTMLElement).hasAttribute('value') )
-      .map( elem => (elem as HTMLElement)!.getAttribute('value')!.trim() )
-      .filter( yearString => (/^\d+$/).test(yearString) )
-      .map( (year_string: string) => Number(year_string) )
-      .filter( year => (year >= 2004) )
-      // TODO remove duplicates
-      .sort();
-
-    return years;
-  };
+  const strategy1 = () => extractYearsFromOptions(
+    ordersPage,
+    '//select[@id="timeFilterDropdown"]/option',
+    elem => elem.getAttribute('value')?.trim() ?? null,
+  );
 
   return strategy.firstMatchingStrategy(
     'yearsFromDoc',
