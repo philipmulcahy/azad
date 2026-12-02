@@ -242,13 +242,10 @@ class AzadRequest<T> {
     this.check_state(base.State.NEW);
     this.change_state(base.State.ENQUEUED);
 
-    this._scheduler.schedule(
-      {
-        task: ()=>{ return this.B_Dequeued(); },
-          priority: this._priority
-      },
-      this
-    );
+    this._scheduler.schedule({
+      task: () => { return this.B_Dequeued(); },
+      priority: this._priority,
+    });
   }
 
   async B_Dequeued(): Promise<void> {

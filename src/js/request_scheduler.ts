@@ -2,10 +2,8 @@
 
 'use strict';
 
-import * as base from './request_base';
 import * as binary_heap from './binary_heap';
 import * as cachestuff from './cachestuff';
-import * as request_base from './request_base';
 import * as stats from './statistics';
 
 export type string_string_map = {[key: string]: string};
@@ -19,7 +17,7 @@ export type IdentifiedTask = {task: PrioritisedTask, id: number};
 export interface IRequestScheduler {
   // Ask the scheduler to do some work, but not before it's done higher
   // priority tasks that are submitted before execution starts.
-  schedule(task: PrioritisedTask, stateful: request_base.UntypedRequest): void;
+  schedule(task: PrioritisedTask): void;
 
   // Prevent the scheduler from doing any more work, or accepting any more.
   abort(): void;
@@ -32,45 +30,6 @@ export interface IRequestScheduler {
   purpose(): string;
   stats(): stats.Statistics;
   overlay_url_map(): string_string_map;
-}
-
-class RequestTracker {
-  _requests: base.UntypedRequest[] = [];
-
-  register(request: base.UntypedRequest): void {
-    this._requests.push(request);
-  }
-
-  stateCounts(): Map<base.State, number> {
-    const counts = new Map<base.State, number>();
-    this._requests.forEach( r => {
-      const state: base.State = r.state();
-      const previous: number = counts.has(state) ? counts.get(state) as number : 0;
-      counts.set(state, previous + 1);
-    });
-    return counts;
-  }
-
-  allDone(): boolean {
-    const counts = this.stateCounts();
-    for(const k of counts.keys()) {
-      if (counts.get(k) == 0) {
-        counts.delete(k);
-      }
-    }
-    const entries = Array.from(counts.entries());
-    const states_msg = 'StateCounts: ' +
-      entries.map(e => base.State[e[0]] + ':' + e[1]).join(', ');
-    const incomplete = entries.filter(e => ![
-                                             base.State.SUCCESS,
-                                             base.State.TIMED_OUT,
-                                             base.State.FAILED,
-                                           ].includes(e[0]))
-                              .filter(e => e[1] != 0);
-    const result = incomplete.length == 0;
-    console.debug('RequestTracker.allDone() returning', result, states_msg);
-    return result;
-  }
 }
 
 class RequestScheduler {
@@ -92,18 +51,10 @@ class RequestScheduler {
     }
   );
 
-  _tracker: RequestTracker = new RequestTracker();
-
   stats(): stats.Statistics { return this._stats; }
-
-  stateCounts() { return this._tracker.stateCounts(); }
 
   running_count(): number {
     return this.stats().get(stats.OStatsKey.RUNNING_COUNT);
-  }
-
-  completed_count(): number {
-    return this.stats().get(stats.OStatsKey.COMPLETED_COUNT);
   }
 
   queue_size(): number { return this._queue.size(); }
@@ -131,11 +82,10 @@ class RequestScheduler {
   purpose(): string { return this._purpose; }
   overlay_url_map(): string_string_map { return this._overlay_url_map; }
 
-  schedule(task: PrioritisedTask, stateful: request_base.UntypedRequest) {
+  schedule(task: PrioritisedTask) {
     const id = this._sequence_number;
     this._sequence_number += 1;
     const id_task: IdentifiedTask = {task: task, id: id};
-    this._tracker.register(stateful);
     this._queue.push(id_task);
     this.stats().set(stats.OStatsKey.QUEUED_COUNT, this.queue_size());
     console.debug(
@@ -190,11 +140,6 @@ class RequestScheduler {
   }
 
   _recordSingleSuccess(): void {
-    this._recordSingleCompletion();
-  }
-
-  _recordSingleFailure(msg: string): void {
-    console.warn(msg);
     this._recordSingleCompletion();
   }
 
