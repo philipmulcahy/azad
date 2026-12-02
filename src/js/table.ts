@@ -358,30 +358,22 @@ async function reallyDisplay(
     }
     if (beautiful) {
       datatable_wrap.destroy();
-      util.removeButton('data table');
-
-      util.addButton(
-        'plain table',
-        function() { display(
-          Promise.resolve(entities), tableType, false, getBackgroundPort, client,
-        ); },
-        'azad_table_button'
-      );
-
-      addCsvButton(entities, tableType, getBackgroundPort);
+    }
+    util.removeButton(beautiful ? 'data table' : 'plain table');
+    util.addButton(
+      beautiful ? 'plain table' : 'data table',
+      () => display(
+        Promise.resolve(entities),
+        tableType,
+        !beautiful,
+        getBackgroundPort,
+        client,
+      ),
+      'azad_table_button',
+    );
+    addCsvButton(entities, tableType, getBackgroundPort);
+    if (beautiful) {
       datatable_wrap.init(cols);
-    } else {
-      util.removeButton('plain table');
-
-      util.addButton(
-        'data table',
-        function() { display(
-          Promise.resolve(entities), tableType, true, getBackgroundPort, client,
-        ); },
-        'azad_table_button'
-      );
-
-      addCsvButton(entities, tableType, getBackgroundPort);
     }
   });
 
