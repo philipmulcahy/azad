@@ -23,7 +23,7 @@ let scheduler: request_scheduler.IRequestScheduler | null = null;
 let stats_timeout: NodeJS.Timeout | null = null;
 let activeScrapeId: string | null = null;
 const SITE: string = urls.getSite();
-const _stats = new stats.Statistics();
+let _stats = new stats.Statistics();
 
 function isCurrentScrape(scrapeId: string | undefined): boolean {
   if (!scrapeId) {
@@ -115,7 +115,7 @@ function resetScheduler(purpose: string): void {
     scheduler.abort();
   }
 
-  _stats.clear();
+  _stats = new stats.Statistics();
   scheduler = request_scheduler.create(purpose, ports.getBackgroundPort, _stats);
   setStatsTimeout();
 }
@@ -301,15 +301,21 @@ function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknow
       {
         console.log('got transactions', msg.transactions);
         const client = msg.client as string;
-        void (async ()=>{
-          if (!pageType.isWorker()) {
-            await azad_table.display(
-              Promise.resolve(msg.transactions as transaction.Transaction[]),
-              'transactions',
-              true,
-              ports.getBackgroundPort,
-              client,
-            );
+        const scrapeId = msg.scrape_id as string | undefined;
+        void (async () => {
+          try {
+            if (!pageType.isWorker()) {
+              await azad_table.display(
+                Promise.resolve(msg.transactions as transaction.Transaction[]),
+                'transactions',
+                true,
+                ports.getBackgroundPort,
+                client,
+                () => isCurrentScrape(scrapeId),
+              );
+            }
+          } finally {
+            await reportScrapeComplete(scrapeId);
           }
         })();
       }
@@ -339,7 +345,7 @@ function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknow
       if (scheduler) {
         scheduler.abort();
       }
-      _stats.clear();
+      _stats = new stats.Statistics();
       break;
     default:
       console.debug('inject.ts ignoring msg.action: ' + action);

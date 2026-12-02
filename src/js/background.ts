@@ -440,8 +440,20 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
       case 'transactions':
         console.log('forwarding transactions');
         {
-          const active = scrapes.active();
-          const ownerPortKey = active?.portKey();
+          const scrapeId =
+            typeof msg.scrape_id === 'string' ? msg.scrape_id : undefined;
+          const targetScrape = scrapeId
+            ? scrapes.getActive(scrapeId)
+            : scrapes.active();
+
+          if (scrapeId && !targetScrape) {
+            console.log(
+              `dropping stale transactions for inactive scrape ${scrapeId}`
+            );
+            break;
+          }
+
+          const ownerPortKey = targetScrape?.portKey();
           const ownerPort = ownerPortKey ? content_ports[ownerPortKey] : null;
           if (ownerPort) {
             try {
@@ -730,7 +742,7 @@ function registerRightClickActions() {
     console.log(ex);
   }
 
-  chrome.contextMenus.onClicked.addListener((info) => {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
     console.log('context menu item: ' + info.menuItemId + ' clicked;');
 
     if (info.menuItemId == 'save_order_debug_info') {
@@ -743,10 +755,20 @@ function registerRightClickActions() {
 
           console.log(`requesting dump_order_detail for  ${order_id}`);
 
-          broadcastToRootContentPages({
+          const dumpMsg: BackgroundMessage = {
             action: 'dump_order_detail',
             order_id: order_id,
-          });
+          };
+          const targetPort = tabPorts.rootPortsInTab(content_ports, tab?.id)[0];
+          if (targetPort) {
+            try {
+              targetPort.postMessage(dumpMsg);
+            } catch (ex) {
+              console.warn('failed to post dump_order_detail to clicked tab', ex);
+            }
+          } else {
+            void sendToOneContentPage(dumpMsg);
+          }
 
           return;
         }

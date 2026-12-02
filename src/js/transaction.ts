@@ -51,7 +51,8 @@ export async function reallyScrapeAndPublish(
   startDate: Date,
   endDate: Date,
   client: string,
-) {
+  scrapeId?: string,
+): Promise<boolean> {
   const port = await getPort();
 
   const transactions = await strategy.firstMatchingStrategyAsync(
@@ -75,11 +76,14 @@ export async function reallyScrapeAndPublish(
         transactions: filtered,
         url,
         client,
+        ...(scrapeId ? { scrape_id: scrapeId } : {}),
       });
+      return true;
     }
   } catch (ex) {
     console.warn(ex);
   }
+  return false;
 }
 
 function filterTransactionsByDateRange(

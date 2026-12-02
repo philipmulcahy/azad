@@ -12,7 +12,11 @@ import * as order_list_page from './order_list_page';
 import * as urls from './url';
 import * as util from './util';
 
-let _isBusinessAccount: boolean|null = null;
+let _isBusinessAccountPromise: Promise<boolean> | null = null;
+
+export function resetBusinessAccountCacheForTest(): void {
+  _isBusinessAccountPromise = null;
+}
 
 /**
  * If this returns false, you have no need of any of the other functions in
@@ -20,25 +24,30 @@ let _isBusinessAccount: boolean|null = null;
  * @returns true if the account that doc
  */
 export async function isBusinessAccount(): Promise<boolean> {
-  if (_isBusinessAccount == null) {
-    const doc = await getBaseOrdersPage();
+  if (_isBusinessAccountPromise === null) {
+    _isBusinessAccountPromise = (async () => {
+      const doc = await getBaseOrdersPage();
 
-    const hasBusinessAccountPicker = extraction.findMultipleNodeValues(
-      '//*[@class="abnav-accountfor"]',
-      doc.body,
-      'determining if we are scraping a business account',
-    ).length != 0;
+      const hasBusinessAccountPicker = extraction.findMultipleNodeValues(
+        '//*[@class="abnav-accountfor"]',
+        doc.body,
+        'determining if we are scraping a business account',
+      ).length != 0;
 
-    const hasBusinessLogo = extraction.findMultipleNodeValues(
-      '//*[@aria-label="Amazon Business"]',
-      doc.body,
-      'determining if we are scraping a business account',
-    ).length != 0;
+      const hasBusinessLogo = extraction.findMultipleNodeValues(
+        '//*[@aria-label="Amazon Business"]',
+        doc.body,
+        'determining if we are scraping a business account',
+      ).length != 0;
 
-    _isBusinessAccount = hasBusinessAccountPicker || hasBusinessLogo;
+      return hasBusinessAccountPicker || hasBusinessLogo;
+    })().catch((err) => {
+      _isBusinessAccountPromise = null;
+      throw err;
+    });
   }
 
-  return _isBusinessAccount;
+  return _isBusinessAccountPromise;
 }
 
 /**

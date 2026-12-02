@@ -201,6 +201,9 @@ class RequestScheduler {
   _recordSingleCompletion(): void {
     setTimeout(
       async () => {
+        if (!this.live) {
+          return;
+        }
         this._executeSomeIfPossible();
         this.stats().publish(this._get_background_port, this._purpose);
       }

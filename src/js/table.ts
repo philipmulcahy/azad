@@ -30,6 +30,7 @@ function appendCell(
   tr: HTMLTableRowElement,
   entity: azad_entity.IEntity,
   col_spec: colspec.ColSpec,
+  shouldRender: () => boolean = () => true,
 ): Promise<void> {
   const td = document.createElement('td');
   td.textContent = 'pending';
@@ -78,6 +79,9 @@ function appendCell(
           Promise.resolve(field);
 
         const dirtyValue = await value_promise;
+        if (!shouldRender()) {
+          return;
+        }
         const value = null_converter(dirtyValue);
         td.innerText = value?.toString() ?? '';
         datatable_wrap.invalidate();
@@ -107,13 +111,14 @@ function appendCell(
 function appendEntityRow(
   table: HTMLElement,
   entity: azad_entity.IEntity,
-  cols: Promise<colspec.ColSpec[]>
+  cols: Promise<colspec.ColSpec[]>,
+  shouldRender: () => boolean = () => true,
 ): Promise<Promise<null|void>[]> {
   const tr = document.createElement('tr');
   table.appendChild(tr);
 
   return cols.then( cols =>
-    cols.map( col_spec => appendCell(tr, entity, col_spec) )
+    cols.map( col_spec => appendCell(tr, entity, col_spec, shouldRender) )
   );
 }
 
@@ -122,20 +127,28 @@ function appendEntityRow(
 async function addItemTable(
   doc: HTMLDocument,
   orders: azad_order.IOrder[],
-  cols: Promise<colspec.ColSpec[]>
-): Promise<HTMLTableElement> {
+  cols: Promise<colspec.ColSpec[]>,
+  shouldRender: () => boolean = () => true,
+): Promise<HTMLTableElement | undefined> {
   const items = await order_util.enriched_items_from_orders(orders);
-  return addTable(doc, items, cols);
+  if (!shouldRender()) {
+    return undefined;
+  }
+  return addTable(doc, items, cols, shouldRender);
 }
 
 async function addShipmentsTable(
   doc: HTMLDocument,
   orders: azad_order.IOrder[],
-  cols: Promise<colspec.ColSpec[]>
-): Promise<HTMLTableElement> {
+  cols: Promise<colspec.ColSpec[]>,
+  shouldRender: () => boolean = () => true,
+): Promise<HTMLTableElement | undefined> {
   settings.getBoolean('');
   const shipments = await order_util.enriched_shipments_from_orders(orders);
-  return addTable(doc, shipments, cols);
+  if (!shouldRender()) {
+    return undefined;
+  }
+  return addTable(doc, shipments, cols, shouldRender);
 }
 
 
@@ -143,8 +156,13 @@ async function addShipmentsTable(
 async function addTable(
     doc: HTMLDocument,
     entities: azad_entity.IEntity[],
-    cols: Promise<colspec.ColSpec[]>
-): Promise<HTMLTableElement> {
+    cols: Promise<colspec.ColSpec[]>,
+    shouldRender: () => boolean = () => true,
+): Promise<HTMLTableElement | undefined> {
+  if (!shouldRender()) {
+    return undefined;
+  }
+
   const addHeader = function(
     row: HTMLElement,
     value: string,
@@ -207,6 +225,12 @@ async function addTable(
   tfoot.appendChild(fr);
 
   const actual_cols = await cols;
+  if (!shouldRender()) {
+    if (table.parentNode) {
+      table.parentNode.removeChild(table);
+    }
+    return undefined;
+  }
   actual_cols.forEach( col_spec => {
     const hidden: boolean = col_spec.hide_in_browser ? true: false;
     [hr, fr].forEach(
@@ -226,7 +250,7 @@ async function addTable(
   // Record all the promises: we're going to need to wait on all of them
   // to resolve before we can hand over the table to our callers.
   const row_done_promises = entities.map( entity => {
-    return appendEntityRow(tbody, entity, cols);
+    return appendEntityRow(tbody, entity, cols, shouldRender);
   });
 
   const row_promises = await Promise.all(row_done_promises);
@@ -310,19 +334,19 @@ async function reallyDisplay(
 
   const cols = table_config.getCols(tableType);
 
-  let table_promise: Promise<HTMLTableElement>;
+  let table_promise: Promise<HTMLTableElement | undefined>;
   if (tableType === 'items') {
-    table_promise = addItemTable(document, entities as azad_order.IOrder[], cols);
+    table_promise = addItemTable(document, entities as azad_order.IOrder[], cols, shouldRender);
   } else if (tableType === 'shipments') {
-    table_promise = addShipmentsTable(document, entities as azad_order.IOrder[], cols);
+    table_promise = addShipmentsTable(document, entities as azad_order.IOrder[], cols, shouldRender);
   } else {
-    table_promise = addTable(document, entities, cols);
+    table_promise = addTable(document, entities, cols, shouldRender);
   }
 
   // Wait for table to be there before doing more html stuff.
   const table = await table_promise;
 
-  if (!shouldRender()) {
+  if (!table || !shouldRender()) {
     console.log(`amazon_order_history_table.reallyDisplay dropping stale table for ${tableType}`);
     return undefined;
   }
@@ -330,6 +354,9 @@ async function reallyDisplay(
   banner.removeBanner();
 
   $( () => {
+    if (!shouldRender()) {
+      return;
+    }
     if (beautiful) {
       datatable_wrap.destroy();
       util.removeButton('data table');
