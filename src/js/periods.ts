@@ -18,10 +18,6 @@ export class YearsCache {
     return cacheStuff.createLocalCache('PERIODS');
   }
 
-  static clear() {
-    YearsCache.get().clear();
-  }
-
   // returns [] if anything goes wrong,
   // such as expiry of the previously stored entry
   // or there being no entry there, or it being corrupt.
@@ -69,12 +65,6 @@ export async function getPeriods(fromCacheOnly: boolean = false): Promise<number
 
   const periods = yearsWithThisYear.length == 0 ? [] : [1, 2, 3].concat(yearsWithThisYear);
   return periods;
-}
-
-export async function getLatestYear(): Promise<number> {
-  const all_years = [...await getYears(true)];
-  all_years.sort();
-  return all_years.at(-1) ?? -1;
 }
 
 export async function advertisePeriods(): Promise<void> {

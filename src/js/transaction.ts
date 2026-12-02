@@ -40,10 +40,6 @@ export function getTransactionKeys(): TransactionKey[] {
   ];
 }
 
-export function clearCache(): Promise<void> {
-  return getCache().clear();
-}
-
 const CACHE_KEY = 'ALL_TRANSACTIONS';
 
 export async function reallyScrapeAndPublish(

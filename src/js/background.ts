@@ -59,8 +59,8 @@ export interface ScrapeCompleteMessage {
 
 export interface StatisticsUpdateMessage {
   action: 'statistics_update';
-  periods: number[];
-  [key: string]: unknown;
+  statistics?: Record<string, number>;
+  purpose?: string;
 }
 
 export interface FallbackPayloadMessage {
@@ -95,31 +95,7 @@ type IframeTaskMessage = FetchUrlMessage | ScrapeMessage;
 const content_ports: Record<string, chrome.runtime.Port> = {};
 let control_port: msg.ControlPort | null = null;
 
-class IframeWorkerTaskMap {
-  _map: Map<string, IframeTaskMessage>;
-
-  constructor() {
-    this._map = new Map<string, IframeTaskMessage>();
-  }
-
-  has(guid: string): boolean {
-    return this._map.has(guid);
-  }
-
-  get(guid: string): IframeTaskMessage | undefined {
-    return this._map.get(guid);
-  }
-
-  set(guid: string, instructions: IframeTaskMessage) {
-    this._map.set(guid, instructions);
-  }
-
-  keys(): string[] {
-    return [...this._map.keys()];
-  }
-}
-
-const iframeWorkerTaskSpecs = new IframeWorkerTaskMap();
+const iframeWorkerTaskSpecs = new Map<string, IframeTaskMessage>();
 const scrapes = new ScrapeManager(uuidv4);
 const SCRAPE_WATCHDOG_INTERVAL_MS = 10_000;
 let scrapeWatchdogTimer: ReturnType<typeof setInterval> | null = null;
@@ -364,7 +340,6 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
 
           if (control_port && fromActiveScrape) {
             try {
-              // Evaluated implicitly now because of structural StatisticsUpdateMessage definition
               control_port.postMessage(msg);
             } catch (ex) {
               console.debug(
@@ -372,7 +347,7 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
             }
           }
 
-          const statsMap = msg.statistics as Record<string, number> | undefined;
+          const statsMap = msg.statistics;
           if (active && fromActiveScrape && statsMap) {
             if (active.kind === 'transactions' && msg.purpose === 'transactions') {
               const pages = statsMap.PAGE_COUNT ?? 0;

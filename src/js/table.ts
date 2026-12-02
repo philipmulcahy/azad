@@ -143,7 +143,6 @@ async function addShipmentsTable(
   cols: Promise<colspec.ColSpec[]>,
   shouldRender: () => boolean = () => true,
 ): Promise<HTMLTableElement | undefined> {
-  settings.getBoolean('');
   const shipments = await order_util.enriched_shipments_from_orders(orders);
   if (!shouldRender()) {
     return undefined;
