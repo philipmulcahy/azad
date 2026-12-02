@@ -1,7 +1,6 @@
 /* Copyright(c) 2023 Philip Mulcahy. */
 
 import * as business from './business';
-import * as dom2json from './dom2json';
 import * as extraction from './extraction';
 import * as order_header from './order_header';
 import * as request from './request';
@@ -473,12 +472,7 @@ function reallyTranslateOrdersPage(
     ordersElem,
   ).map( node => <HTMLElement>node );
 
-  const serialized_order_elems = order_elems.map(
-      elem => dom2json.toJSON(elem, getCachedAttributeNames())
-
-  );
-
-  if ( !serialized_order_elems.length ) {
+  if (!order_elems.length) {
     console.error(
       'no order elements in converted order list page for ' + period + ': ' +
       xhr.responseURL
@@ -491,8 +485,4 @@ function reallyTranslateOrdersPage(
   return {
     headers,
   };
-}
-
-function getCachedAttributeNames() {
-  return new Set<string>(['class', 'href', 'id', 'style']);
 }
