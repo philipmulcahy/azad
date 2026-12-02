@@ -40,8 +40,8 @@ export function getTransactionKeys(): TransactionKey[] {
   ];
 }
 
-export function clearCache() {
-  getCache().clear();
+export function clearCache(): Promise<void> {
+  return getCache().clear();
 }
 
 const CACHE_KEY = 'ALL_TRANSACTIONS';
@@ -228,7 +228,7 @@ async function extractAllTransactionsWithNextButton(
     }
   }
 
-  putTransactionsInCache(allKnownTransactions);
+  await putTransactionsInCache(allKnownTransactions);
   statistics.decrement(stats.OStatsKey.RUNNING_COUNT);  // we're done working.
 
   if (port) {
@@ -473,11 +473,11 @@ async function extractAllTransactionsWithScrolling(
   if (helpers.overlapped()) {
     const mergedTransactions = mergeTransactions(page, cachedTransactions);
     console.log('overlapped, so cacheing merged transactions');
-    putTransactionsInCache(mergedTransactions);
+    await putTransactionsInCache(mergedTransactions);
     return mergedTransactions;
   } else {
     console.log('not overlapped, so only cacheing recently seen transactions');
-    putTransactionsInCache(page);
+    await putTransactionsInCache(page);
     return page;
   }
 }
@@ -494,10 +494,10 @@ async function getTransactionsFromCache(): Promise<Transaction[]> {
   return ts;
 }
 
-function putTransactionsInCache(ts: Transaction[]) {
+function putTransactionsInCache(ts: Transaction[]): Promise<void> {
   const s = JSON.stringify(ts);
   const compressed = lzjs.compress(s);
-  getCache().set(CACHE_KEY, compressed);
+  return getCache().set(CACHE_KEY, compressed);
 }
 
 function restoreDateObjects(

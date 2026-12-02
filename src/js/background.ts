@@ -621,7 +621,7 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
         extpay.display_console();
         break;
       case 'clear_cache':
-        void cachestuff.clearAllCachesInBackground();
+        await cachestuff.clearAllCachesInBackground();
         broadcastToRootContentPages(msg);
         break;
       case 'force_logout':

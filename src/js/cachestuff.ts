@@ -67,64 +67,57 @@ function CreateMockStore(): Store {
 }
 
 
-export function registerCacheListenerInBackgroundPage() {
+type ProxyResponse<T = unknown> =
+  | { ok: true; value: T }
+  | { ok: false; error: string };
+
+export function registerCacheListenerInBackgroundPage(targetStore?: Store) {
   chrome.runtime.onMessage.addListener(
     function(request, _sender, responseCallback) {
-      const store = CreateRealStore();
+      const store = targetStore ?? CreateRealStore();
+      const replyOk = (value: unknown) => {
+        responseCallback({ ok: true, value });
+      };
+      const replyErr = (action: string, err: unknown) => {
+        const errs = util.stringifyError(err);
+        const msg = `while handling ${action} we caught: ${errs}`;
+        console.debug(msg);
+        responseCallback({ ok: false, error: errs });
+      };
+
       switch(request.action) {
         case 'azad-cache-get':
           store.get(request.key).then(
             value => {
-              responseCallback(value);
+              replyOk(value);
               console.debug(
                 'azad-cache-get responding to', request.key, 'with', value);
             },
-            err => {
-              const errs = util.stringifyError(err);
-              const msg = `while handling azad-cache-get we caught: ${errs}`;
-              console.debug(msg);
-            }
+            err => replyErr('azad-cache-get', err),
           );
-          break;
+          return true;
         case 'azad-cache-getkeys':
           store.keys().then(
-            keys => responseCallback(keys),
-            err => {
-              const errs = util.stringifyError(err);
-              const msg = `while handling azad-cache-getkeys we caught: ${errs}`;
-              console.debug(msg);
-            },
+            keys => replyOk(keys),
+            err => replyErr('azad-cache-getkeys', err),
           );
-          break;
+          return true;
         case 'azad-cache-set':
           store.set(request.key, request.value).then(
-            response => responseCallback(response),
-            err => {
-              const errs = util.stringifyError(err);
-              const msg = `while handling azad-cache-set we caught: ${errs}`;
-              console.debug(msg);
-            },
+            response => replyOk(response),
+            err => replyErr('azad-cache-set', err),
           );
-          break;
+          return true;
         case 'azad-cache-remove':
           store.remove(request.key).then(
-            response => responseCallback(response),
-            err => {
-              const errs = util.stringifyError(err);
-              const msg = `while handling azad-cache-remove we caught: ${errs}`;
-              console.debug(msg);
-            },
+            response => replyOk(response),
+            err => replyErr('azad-cache-remove', err),
           );
-          break;
+          return true;
         default:
           console.debug('ignoring action:', request.action);
-          break;
+          return false;
       }
-
-      // return true is needed for responseCallback to deliver the actual
-      // result back to caller when we're doing asynchronous stuff to get the
-      // result.
-      return true;
     }
   );
 }
@@ -134,52 +127,57 @@ export function registerCacheListenerInBackgroundPage() {
 // is not there, and this class can proxy your cache actions to the
 // service worker.
 function CreateRealStoreProxy(): Store {
+  function sendProxyMessage<T>(payload: Record<string, unknown>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      chrome.runtime.sendMessage(
+        payload,
+        (response: ProxyResponse<T> | undefined) => {
+          if (chrome.runtime.lastError) {
+            reject(new Error(chrome.runtime.lastError.message));
+            return;
+          }
+          if (!response) {
+            reject(new Error('empty response from cache background listener'));
+            return;
+          }
+          if (!response.ok) {
+            const errMsg = 'error' in response
+              ? response.error
+              : 'cache background error';
+            reject(new Error(errMsg));
+            return;
+          }
+          resolve(response.value);
+        },
+      );
+    });
+  }
+
   return {
     get: async function(key: string): Promise<unknown> {
-      return new Promise<unknown>( resolve => {
-        chrome.runtime.sendMessage(
-          {
-            action: 'azad-cache-get',
-            key: key,
-          },
-          resolve
-        );
-      }).then( response => {
-        console.debug('RealStoreProxy get', key, 'got', response);
-        return response;
+      const response = await sendProxyMessage<unknown>({
+        action: 'azad-cache-get',
+        key: key,
       });
+      console.debug('RealStoreProxy get', key, 'got', response);
+      return response;
     },
     keys: async function(): Promise<string[]> {
-      return new Promise<string[]>( resolve => {
-        chrome.runtime.sendMessage(
-          {
-            action: 'azad-cache-getkeys',
-          },
-          resolve
-        );
+      return sendProxyMessage<string[]>({
+        action: 'azad-cache-getkeys',
       });
     },
     set: async function(key: string, value: unknown): Promise<void> {
-      return new Promise<void>( resolve => {
-        chrome.runtime.sendMessage(
-          {
-            action: 'azad-cache-set',
-            key: key,
-            value: value,
-          },
-          resolve
-        );
+      await sendProxyMessage<void>({
+        action: 'azad-cache-set',
+        key: key,
+        value: value,
       });
     },
     remove: async function(key: string): Promise<void> {
-      return new Promise<void>( resolve => {
-        chrome.runtime.sendMessage(
-          {
-            action: 'azad-cache-remove',
-            key: key,
-          },
-          resolve
-        );
+      await sendProxyMessage<void>({
+        action: 'azad-cache-remove',
+        key: key,
       });
     },
   };
@@ -319,6 +317,7 @@ class LocalCacheImpl {
   cache_name: string;
   key_stem: string;
   hit_count: number;
+  private _trimInFlight: Promise<void> | null = null;
 
   constructor(cache_name: string) {
     this.cache_name = cache_name;
@@ -354,13 +353,13 @@ class LocalCacheImpl {
       await this.trim();
       try {
         await this.reallySet(real_key, resolvedValue);
+        console.log(
+          'set ' + key + ' on second attempt after trimming cache');
       } catch (second_error) {
         console.warn(
           'couldn\'t save ' + key + ' to cache on second attempt'
         );
       }
-      console.log(
-        'set ' + key + ' on second attempt after trimming cache');
     }
   }
 
@@ -438,6 +437,17 @@ class LocalCacheImpl {
   }
 
   async trim(): Promise<void> {
+    if (this._trimInFlight !== null) {
+      return this._trimInFlight;
+    }
+
+    this._trimInFlight = this._doTrim().finally(() => {
+      this._trimInFlight = null;
+    });
+    return this._trimInFlight;
+  }
+
+  private async _doTrim(): Promise<void> {
     console.log('trimming cache');
     const real_keys: string[] = await this.getRealKeys();
     const timestamps_by_key: Record<string, number> = {};
@@ -490,9 +500,9 @@ class LocalCacheImpl {
 }
 
 export interface Cache {
-  set: (key: string, value: unknown) => void;
+  set: (key: string, value: unknown) => Promise<void>;
   get: (key: string, maxAgeMillis?: number) => Promise<unknown>;
-  clear: () => void;
+  clear: () => Promise<void>;
   hitCount: () => number;
 }
 
@@ -500,9 +510,9 @@ export function createLocalCache(cache_name: string): Cache {
   const cache = new LocalCacheImpl(cache_name);
 
   return {
-    set: (key: string, value: unknown) => { void cache.set(key, value); },
+    set: (key: string, value: unknown) => cache.set(key, value),
     get: (key: string, maxAgeMillis?: number) => cache.get(key, maxAgeMillis),
-    clear: () => { void cache.clear(); },
+    clear: () => cache.clear(),
     hitCount: () => cache.hitCount(),
   };
 }

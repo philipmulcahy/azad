@@ -321,9 +321,6 @@ function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknow
       }
       break;
     case 'clear_cache':
-      getScheduler().cache().clear();
-      transaction.clearCache();
-      periods.YearsCache.clear();
       notice.showNotificationBar(
         'Amazon Order History Reporter Chrome' +
           ' Extension\n\n' +
