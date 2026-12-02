@@ -1,6 +1,7 @@
 /* Copyright(c) 2025 Philip Mulcahy. */
 
 import * as pageType from './page_type';
+import { v4 as uuidv4 } from 'uuid';
 
 let background_port: chrome.runtime.Port | null = null;
 const messageListeners: ((msg: unknown) => void)[] = [];
@@ -32,7 +33,7 @@ async function initialiseBackgroundPort(): Promise<void> {
     return;
   }
 
-  const portUID: string = new Date().getUTCMilliseconds().toString();
+  const portUID: string = uuidv4();
   const pgType = pageType.getPageType();
   const portName = `${pgType}:${portUID}`;
   console.log(`AZAD_DIAGNOSTICS: initialiseBackgroundPort creating new port ${portName}`);

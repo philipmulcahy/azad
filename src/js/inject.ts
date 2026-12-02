@@ -53,17 +53,21 @@ function handleScrapeState(scrape: ScrapeSnapshot): void {
     case ScrapeState.COMPLETED:
       if (activeScrapeId === scrape.id) {
         activeScrapeId = null;
+        stopStatsTimeout();
       }
       break;
     case ScrapeState.ABORTED:
       if (activeScrapeId === scrape.id) {
         activeScrapeId = null;
+        stopStatsTimeout();
         banner.updateBannerStatus(`${scrape.label}: cancelled`);
       }
       break;
     case ScrapeState.FAILED:
       if (activeScrapeId === scrape.id) {
         activeScrapeId = null;
+        stopStatsTimeout();
+        scheduler?.abort();
         banner.updateBannerStatus(
           scrape.error
             ? `${scrape.label}: failed (${scrape.error})`
@@ -82,15 +86,20 @@ function getScheduler(): request_scheduler.IRequestScheduler {
   return scheduler!;
 }
 
+function stopStatsTimeout(): void {
+  if (stats_timeout) {
+    clearTimeout(stats_timeout);
+    stats_timeout = null;
+  }
+}
+
 function setStatsTimeout() {
   const sendStatsMsg = async () => {
     await _stats.publish(ports.getBackgroundPort, getScheduler().purpose());
     azad_table.updateProgressBar(_stats);
   };
 
-  if (stats_timeout) {
-    clearTimeout(stats_timeout);
-  }
+  stopStatsTimeout();
 
   stats_timeout = setTimeout(
     () => {
@@ -131,14 +140,6 @@ async function fetchAndShowOrdersByYears(
   scrapeId?: string,
 ): Promise<HTMLTableElement|undefined> {
   try {
-    if ( document.visibilityState != 'visible' ) {
-      console.log(
-        'fetchAndShowOrdersByYears() returning without doing anything: ' +
-        'tab is not visible'
-      );
-      return;
-    }
-
     if (scrapeId && activeScrapeId !== scrapeId) {
       activeScrapeId = scrapeId;
     }
@@ -174,14 +175,6 @@ async function fetchAndShowOrdersByRange(
 ): Promise<HTMLTableElement|undefined> {
   try {
     console.info(`fetchAndShowOrdersByRange(${start_date}, ${end_date})`);
-
-    if ( document.visibilityState != 'visible' ) {
-      console.log(
-        'fetchAndShowOrdersByRange() returning without doing anything: ' +
-        'tab is not visible'
-      );
-      return;
-    }
 
     if (scrapeId && activeScrapeId !== scrapeId) {
       activeScrapeId = scrapeId;
@@ -342,7 +335,11 @@ function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknow
       break;
     case 'abort':
       activeScrapeId = null;
-      resetScheduler('aborted');
+      stopStatsTimeout();
+      if (scheduler) {
+        scheduler.abort();
+      }
+      _stats.clear();
       break;
     default:
       console.debug('inject.ts ignoring msg.action: ' + action);

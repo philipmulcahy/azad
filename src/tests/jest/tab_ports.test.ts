@@ -4,10 +4,14 @@
 
 import * as tabPorts from '../../js/tab_ports';
 
-function fakePort(name: string, tabId?: number): chrome.runtime.Port {
+function fakePort(
+  name: string,
+  tabId?: number,
+  url: string = 'https://www.amazon.com/orders',
+): chrome.runtime.Port {
   return {
     name,
-    sender: tabId === undefined ? {} : { tab: { id: tabId } },
+    sender: tabId === undefined ? {} : { tab: { id: tabId }, url },
   } as unknown as chrome.runtime.Port;
 }
 
@@ -36,5 +40,72 @@ describe('tab_ports.rootPortsInTab', () => {
     };
 
     expect(tabPorts.rootPortsInTab(contentPorts, undefined)).toEqual([]);
+  });
+});
+
+describe('tab_ports.getContentPortKey and isPortOwnedByScrape', () => {
+  test('builds consistent key with fallbacks for missing sender fields', () => {
+    const full = fakePort('azad_inject:abc', 7, 'https://www.amazon.co.uk/a');
+    expect(tabPorts.getContentPortKey(full)).toBe(
+      'azad_inject:abc#7#https://www.amazon.co.uk/a',
+    );
+
+    const bare = fakePort('azad_inject:abc', undefined);
+    expect(tabPorts.getContentPortKey(bare)).toBe('azad_inject:abc#?#?');
+  });
+
+  test('matches only exact owner port when allowSameTabIframes is false', () => {
+    const owner = fakePort('azad_inject:1', 10, 'https://www.amazon.com/a');
+    const sameTabWorker = fakePort(
+      'azad_iframe_worker:2',
+      10,
+      'https://www.amazon.com/w',
+    );
+    const otherTabRoot = fakePort('azad_inject:3', 20, 'https://www.amazon.com/b');
+    const ownerKey = tabPorts.getContentPortKey(owner);
+    const contentPorts: Record<string, chrome.runtime.Port> = {
+      [ownerKey]: owner,
+      [tabPorts.getContentPortKey(sameTabWorker)]: sameTabWorker,
+      [tabPorts.getContentPortKey(otherTabRoot)]: otherTabRoot,
+    };
+
+    expect(tabPorts.isPortOwnedByScrape(contentPorts, owner, ownerKey)).toBe(true);
+    expect(
+      tabPorts.isPortOwnedByScrape(contentPorts, sameTabWorker, ownerKey),
+    ).toBe(false);
+    expect(
+      tabPorts.isPortOwnedByScrape(contentPorts, otherTabRoot, ownerKey),
+    ).toBe(false);
+    expect(tabPorts.isPortOwnedByScrape(contentPorts, owner, null)).toBe(false);
+  });
+
+  test('matches same-tab iframe workers when allowSameTabIframes is true', () => {
+    const owner = fakePort('azad_inject:1', 10, 'https://www.amazon.com/a');
+    const sameTabWorker = fakePort(
+      'azad_iframe_worker:2',
+      10,
+      'https://www.amazon.com/w',
+    );
+    const otherTabWorker = fakePort(
+      'azad_iframe_worker:3',
+      20,
+      'https://www.amazon.com/w',
+    );
+    const ownerKey = tabPorts.getContentPortKey(owner);
+    const contentPorts: Record<string, chrome.runtime.Port> = {
+      [ownerKey]: owner,
+      [tabPorts.getContentPortKey(sameTabWorker)]: sameTabWorker,
+      [tabPorts.getContentPortKey(otherTabWorker)]: otherTabWorker,
+    };
+
+    expect(
+      tabPorts.isPortOwnedByScrape(contentPorts, owner, ownerKey, true),
+    ).toBe(true);
+    expect(
+      tabPorts.isPortOwnedByScrape(contentPorts, sameTabWorker, ownerKey, true),
+    ).toBe(true);
+    expect(
+      tabPorts.isPortOwnedByScrape(contentPorts, otherTabWorker, ownerKey, true),
+    ).toBe(false);
   });
 });

@@ -332,7 +332,13 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
             msg.guid,
             msg,
           );
-          scrapes.active()?.addIframeGuid(msg.guid);
+          const active = scrapes.active();
+          if (
+            active &&
+            tabPorts.isPortOwnedByScrape(content_ports, port, active.portKey())
+          ) {
+            active.addIframeGuid(msg.guid);
+          }
 
           const purpose = msg.purpose ?? 'fetch url';
 
@@ -345,20 +351,29 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
         }
         break;
       case 'statistics_update':
-        if (control_port) {
-          try {
-            // Evaluated implicitly now because of structural StatisticsUpdateMessage definition
-            control_port.postMessage(msg);
-          } catch (ex) {
-            console.debug(
-              'cannot post stats msg to non-existent control port');
-          }
-        }
-
         {
           const active = scrapes.active();
+          const fromActiveScrape =
+            !active ||
+            tabPorts.isPortOwnedByScrape(
+              content_ports,
+              port,
+              active.portKey(),
+              active.kind === 'transactions',
+            );
+
+          if (control_port && fromActiveScrape) {
+            try {
+              // Evaluated implicitly now because of structural StatisticsUpdateMessage definition
+              control_port.postMessage(msg);
+            } catch (ex) {
+              console.debug(
+                'cannot post stats msg to non-existent control port');
+            }
+          }
+
           const statsMap = msg.statistics as Record<string, number> | undefined;
-          if (active && statsMap) {
+          if (active && fromActiveScrape && statsMap) {
             if (active.kind === 'transactions' && msg.purpose === 'transactions') {
               const pages = statsMap.PAGE_COUNT ?? 0;
               const found = statsMap.COMPLETED_COUNT ?? 0;
@@ -519,8 +534,8 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
               `AZAD_DIAGNOSTICS: no appropriate content page port found for scrape ${scrapeId}; failing scrape`
             );
             const failed = scrapes.fail(scrapeId, 'no Amazon tab found');
-            stopScrapeWatchdog();
             if (failed) {
+              stopScrapeWatchdog();
               publishScrapeState(failed);
             }
             break;
@@ -570,8 +585,8 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
               'handleMessageFromControl caught', ex, 'when dispatching scrape; failing scrape'
             );
             const failed = scrapes.fail(scrapeId, 'dispatch failed');
-            stopScrapeWatchdog();
             if (failed) {
+              stopScrapeWatchdog();
               publishScrapeState(failed, target.key);
             }
           }
@@ -634,26 +649,23 @@ function registerConnectionListener() {
     console.log('new connection from ' + port.name);
     const portNamePrefix = port.name.split(':')[0];
 
-    function getContentPortKey(port: chrome.runtime.Port): string {
-      const name = port?.name;
-      const tabId = port?.sender?.tab?.id?.toString() ?? '?';
-      const url = port?.sender?.url ?? '?';
-      const key = `${name}#${tabId}#${url}`;
-      return key;
-    }
-
     switch (portNamePrefix) {
       case 'azad_inject':
       case 'azad_iframe_worker':
         {
-          const portKey = getContentPortKey(port);
+          const portKey = tabPorts.getContentPortKey(port);
           console.log('adding content port', portKey);
           content_ports[portKey] = port;
 
           port.onDisconnect.addListener(() => {
-            const key = getContentPortKey(port);
+            const key = tabPorts.getContentPortKey(port);
 
             if (key != null && typeof(key) != 'undefined') {
+              if (content_ports[key] !== port) {
+                console.log('ignoring disconnect for superseded port', key);
+                return;
+              }
+
               console.log('removing disconnected port', key);
               delete content_ports[key];
               const failed = scrapes.failForPort(key, 'tab disconnected');
