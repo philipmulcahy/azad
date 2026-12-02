@@ -133,25 +133,22 @@ async function reportScrapeComplete(scrapeId: string | undefined): Promise<void>
   }
 }
 
-async function fetchAndShowOrdersByYears(
-  years: number[],
+async function fetchAndShowOrders(
+  purpose: string,
+  fetchOrders: (
+    scheduler: request_scheduler.IRequestScheduler,
+  ) => Promise<azad_order.IOrder[]>,
   client: string,
   tableType: string,
   scrapeId?: string,
-): Promise<HTMLTableElement|undefined> {
+): Promise<HTMLTableElement | undefined> {
   try {
     if (scrapeId && activeScrapeId !== scrapeId) {
       activeScrapeId = scrapeId;
     }
 
-    const purpose: string = years.join(', ');
     resetScheduler(purpose);
-
-    const orderPromises = azad_order.getOrdersByYear(
-      years,
-      getScheduler(),
-      () => true,
-    );
+    const orderPromises = fetchOrders(getScheduler());
 
     return await azad_table.display(
       orderPromises,
@@ -166,50 +163,45 @@ async function fetchAndShowOrdersByYears(
   }
 }
 
-async function fetchAndShowOrdersByRange(
-  start_date: Date, end_date: Date,
-  beautifulTable: boolean,
+function fetchAndShowOrdersByYears(
+  years: number[],
   client: string,
   tableType: string,
   scrapeId?: string,
-): Promise<HTMLTableElement|undefined> {
-  try {
-    console.info(`fetchAndShowOrdersByRange(${start_date}, ${end_date})`);
+): Promise<HTMLTableElement | undefined> {
+  return fetchAndShowOrders(
+    years.join(', '),
+    (sched) => azad_order.getOrdersByYear(years, sched, () => true),
+    client,
+    tableType,
+    scrapeId,
+  );
+}
 
-    if (scrapeId && activeScrapeId !== scrapeId) {
-      activeScrapeId = scrapeId;
-    }
+function fetchAndShowOrdersByRange(
+  start_date: Date,
+  end_date: Date,
+  client: string,
+  tableType: string,
+  scrapeId?: string,
+): Promise<HTMLTableElement | undefined> {
+  console.info(`fetchAndShowOrdersByRange(${start_date}, ${end_date})`);
+  const purpose =
+    `${dateToDateIsoString(start_date)} -> ${dateToDateIsoString(end_date)}`;
 
-    const purpose: string
-      = dateToDateIsoString(start_date)
-      + ' -> '
-      + dateToDateIsoString(end_date);
-
-    resetScheduler(purpose);
-
-    const orders = azad_order.getOrdersByRange(
-      start_date,
-      end_date,
-      getScheduler(),
-      function (d: Date|null): boolean {
-        if (!d) {
-          return false;
-        }
-        return d >= start_date && d <= end_date;
-      },
-    );
-
-    return await azad_table.display(
-      orders,
-      tableType,
-      beautifulTable,
-      ports.getBackgroundPort,
-      client,
-      () => isCurrentScrape(scrapeId),
-    );
-  } finally {
-    await reportScrapeComplete(scrapeId);
-  }
+  return fetchAndShowOrders(
+    purpose,
+    (sched) =>
+      azad_order.getOrdersByRange(
+        start_date,
+        end_date,
+        sched,
+        (d: Date | null): boolean => !!d && d >= start_date && d <= end_date,
+      ),
+    client,
+    tableType,
+    scrapeId,
+  );
 }
 
 async function registerContentScript(isIframeWorker: boolean) {
@@ -281,7 +273,6 @@ function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknow
         void fetchAndShowOrdersByRange(
           start_date,
           end_date,
-          true,
           client,
           tableType,
           scrapeId,
