@@ -139,6 +139,20 @@ function ensureScrapeWatchdog(): void {
   }, SCRAPE_WATCHDOG_INTERVAL_MS);
 }
 
+function safePostMessage(
+  port: chrome.runtime.Port,
+  message: unknown,
+  context: string,
+): boolean {
+  try {
+    port.postMessage(message);
+    return true;
+  } catch (ex) {
+    console.warn(`${context} caught`, ex);
+    return false;
+  }
+}
+
 function postControlMessage(message: msg.ControlPortMessage): void {
   if (!control_port) {
     return;
@@ -168,11 +182,11 @@ function publishScrapeState(
       : (scrapes.getActive(snapshot.id)?.portKey() ?? null);
 
   if (portKey && content_ports[portKey]) {
-    try {
-      content_ports[portKey].postMessage(message);
-    } catch (ex) {
-      console.debug('cannot post scrape_state to content port', ex);
-    }
+    safePostMessage(
+      content_ports[portKey],
+      message,
+      'publishScrapeState to content port',
+    );
   }
 }
 
@@ -196,32 +210,19 @@ async function getBestContentPortWithKey(): Promise<{
     active: true, lastFocusedWindow: true
   });
 
-  // sorted for consistency
-  const keys = Object.keys(content_ports)
-    .filter(k => k.startsWith('azad_inject:'))
-    .sort((a,b) => {
-      if (a>b) { return 1; }
-      else if (b>a) { return -1; }
-      else { return 0; }
-    });
-
-  console.log('getBestContentPort() keys:', keys);
-
-  for (const key of keys) {
-    const port = content_ports[key];
-    const sender: chrome.runtime.MessageSender = port.sender!;
-    const tab: chrome.tabs.Tab = sender.tab!;
-
-    try {
-      if (activeTab && tab.id == activeTab.id ) {
-        return { key, port };
-      }
-    } catch (ex) {
-      console.warn(ex);
-    }
+  const activePort = tabPorts.rootPortsInTab(content_ports, activeTab?.id)[0];
+  if (activePort) {
+    return {
+      key: tabPorts.getContentPortKey(activePort),
+      port: activePort,
+    };
   }
 
-  const fallbackKey = keys.at(0);
+  const fallbackKey = Object.keys(content_ports)
+    .filter(k => k.startsWith('azad_inject:'))
+    .sort()
+    .at(0);
+
   if (fallbackKey) {
     return { key: fallbackKey, port: content_ports[fallbackKey] };
   }
@@ -230,17 +231,12 @@ async function getBestContentPortWithKey(): Promise<{
 }
 
 function broadcastToRootContentPages(msg: BackgroundMessage): void {
-  const rootKeys = Object.keys(content_ports).filter(
-    k => k.startsWith('azad_inject'));
-
-  const rootPorts = rootKeys.map(rk => content_ports[rk]);
+  const rootPorts = Object.keys(content_ports)
+    .filter(k => k.startsWith('azad_inject:'))
+    .map(rk => content_ports[rk]);
 
   for (const port of rootPorts) {
-    try {
-      port.postMessage(msg);
-    } catch (ex) {
-      console.warn('error when sending msg to content port', ex);
-    }
+    safePostMessage(port, msg, 'broadcastToRootContentPages');
   }
 }
 
@@ -248,49 +244,40 @@ export async function sendToOneContentPage(msg: BackgroundMessage) {
   const target = await getBestContentPortWithKey();
 
   if (target) {
-    try {
-      console.log(`AZAD_DIAGNOSTICS: sendToOneContentPage sending to target port`);
-      target.port.postMessage(msg);
-    } catch (ex) {
-      console.warn(
-        'sendToOneContentPage caught', ex, 'when trying to post msg');
-    }
+    console.log('AZAD_DIAGNOSTICS: sendToOneContentPage sending to target port');
+    safePostMessage(target.port, msg, 'sendToOneContentPage');
   } else {
     console.warn(`AZAD_DIAGNOSTICS: sendToOneContentPage failed! no appropriate content page message port found. Current content_ports keys: ${Object.keys(content_ports).join(', ')}`);
   }
 }
 
-function sendToContentPageInSameTab(
-  sender: chrome.runtime.MessageSender | undefined,
+function sendToContentPageInTab(
+  tabId: number | undefined,
   msg: BackgroundMessage,
 ): void {
-  const target = tabPorts.rootPortsInTab(content_ports, sender?.tab?.id)[0];
+  const target = tabPorts.rootPortsInTab(content_ports, tabId)[0];
 
   if (!target) {
     console.warn(
-      'sendToContentPageInSameTab: no content page in tab',
-      sender?.tab?.id, '- falling back to active tab'
+      'sendToContentPageInTab: no content page in tab',
+      tabId, '- falling back to active tab'
     );
     void sendToOneContentPage(msg);
     return;
   }
 
-  try {
-    target.postMessage(msg);
-  } catch (ex) {
-    console.warn('sendToContentPageInSameTab caught', ex);
-  }
+  safePostMessage(target, msg, 'sendToContentPageInTab');
 }
 
-async function relayToParentOfIframe(
+function relayToParentOfIframe(
   sender: chrome.runtime.MessageSender,
   msg: RelayToParentMessage,
-) {
+): void {
   const target = tabPorts.rootPortsInTab(content_ports, sender?.tab?.id)[0] ?? null;
   if (target) {
     const nestedMsg = msg.msg;
     console.log('relaying msg to parent', nestedMsg.action, nestedMsg);
-    target.postMessage(nestedMsg);
+    safePostMessage(target, nestedMsg, 'relayToParentOfIframe');
   } else {
     console.warn('relayToParentOfIframe: no parent port found.');
   }
@@ -318,7 +305,7 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
 
           const purpose = msg.purpose ?? 'fetch url';
 
-          sendToContentPageInSameTab(port.sender, {
+          sendToContentPageInTab(port.sender?.tab?.id, {
             action: 'start_iframe_worker',
             guid: msg.guid,
             url: msg.url,
@@ -430,15 +417,11 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
 
           const ownerPortKey = targetScrape?.portKey();
           const ownerPort = ownerPortKey ? content_ports[ownerPortKey] : null;
-          if (ownerPort) {
-            try {
-              ownerPort.postMessage(msg);
-            } catch (ex) {
-              console.warn('failed to post transactions to owning port', ex);
-              sendToContentPageInSameTab(port.sender, msg);
-            }
-          } else {
-            sendToContentPageInSameTab(port.sender, msg);
+          if (
+            !ownerPort ||
+            !safePostMessage(ownerPort, msg, 'post transactions to owning port')
+          ) {
+            sendToContentPageInTab(port.sender?.tab?.id, msg);
           }
         }
         break;
@@ -730,20 +713,10 @@ function registerRightClickActions() {
 
           console.log(`requesting dump_order_detail for  ${order_id}`);
 
-          const dumpMsg: BackgroundMessage = {
+          sendToContentPageInTab(tab?.id, {
             action: 'dump_order_detail',
             order_id: order_id,
-          };
-          const targetPort = tabPorts.rootPortsInTab(content_ports, tab?.id)[0];
-          if (targetPort) {
-            try {
-              targetPort.postMessage(dumpMsg);
-            } catch (ex) {
-              console.warn('failed to post dump_order_detail to clicked tab', ex);
-            }
-          } else {
-            void sendToOneContentPage(dumpMsg);
-          }
+          });
 
           return;
         }
