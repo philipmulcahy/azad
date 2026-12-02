@@ -51,8 +51,7 @@ export async function isBusinessAccount(): Promise<boolean> {
 }
 
 /**
- * Builds URL for a page of order headers in an amazon business acocunt.
- * This is complicated by the need to determine a "btbGroupKey".
+ * Builds URL for a page of order headers in an Amazon Business account.
  * @param year the year that the orders were made in
  * @param startIndex order to start the page with - typically a multiple of 10
  * @returns URL
@@ -62,19 +61,6 @@ export async function getOrderHeadersSequencePageURL(
   year: number,
   startIndex: number
 ): Promise<order_list_page.AttributedUrl> {
-  // const btbGroupKey = await getBTBGroupKey();
-
-  // return urls.normalizeUrl(
-  //   '/gp/your-account/order-history' +
-  //   '?opt=ab' +
-  //   `&selectedB2BGroupKey=${btbGroupKey}` +
-  //   '&digitalOrders=1' +
-  //   '&unifiedOrders=1' +
-  //   `&orderFilter=year-${year}` +
-  //   `&startIndex=${startIndex}`,
-  //   site
-  // );
-
   const pageNumber = (startIndex / 10) + 1;
 
   // TODO: find a way to avoid repeating the template string - maybe abandon
@@ -94,44 +80,6 @@ export function getBaseOrdersPageURL() {
   const url = urls.normalizeUrl('/gp/css/order-history', site);
   return url;
 }
-
-// let btbGroupKey: string = '';  // hyper-local cache
-// async function getBTBGroupKey(): Promise<string> {
-//   function strategy0(doc: HTMLDocument): string {
-//     const groupKeyNode = extraction.findSingleNodeValue(
-//       BTB_KEY_XPATH_0,
-//       doc.documentElement,
-//       'getBTBGroupKey#0',
-//     ) as HTMLElement;
-
-//     const value = groupKeyNode.getAttribute('value') ?? '';
-//     const key = value.replace(/.*-/, '');
-//     return key;
-//   }
-
-//   function strategy1(doc: HTMLDocument): string {
-//     const groupKeyNode = extraction.findSingleNodeValue(
-//       BTB_KEY_XPATH_1,
-//       doc.documentElement,
-//       'getBTBGroupKey#1',
-//     ) as HTMLElement;
-
-//     return groupKeyNode.getAttribute('value') ?? '';
-//   }
-
-//   function keyFromDocument(doc: HTMLDocument): string {
-//     const strategies = [strategy0, strategy1].map( s => () => s(doc) );
-//     return extraction.firstMatchingStrategy<string>(
-//       'btbGroupKey', strategies, '');
-//   }
-
-//   if (btbGroupKey == '') {
-//     const doc = await getBaseOrdersPage();
-//     btbGroupKey = keyFromDocument(doc);
-//   }
-
-//   return btbGroupKey;
-// }
 
 const BTB_KEY_XPATH_0 = '//option[contains(@value, "yoAllOrders-")]';
 const BTB_KEY_XPATH_1 = '//select[@name="selectedB2BGroupKey"]/option[starts-with(@value, "B2B:")]';
