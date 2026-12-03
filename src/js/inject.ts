@@ -1,5 +1,11 @@
 /* Copyright(c) 2016-2020 Philip Mulcahy. */
 
+// manifest.json injects this bundle into Amazon pages with all_frames: true,
+// so it runs in three frame roles (dispatched in initialiseContentScript()):
+//   1. Top-level Amazon page (!isIframe): owns scrape UI, scheduler, and table.
+//   2. Azad worker iframe (isWorker): requests and runs a single iframe task.
+//   3. Foreign Amazon iframe (isIframe && !isWorker): exits immediately.
+
 'use strict';
 
 import * as azad_order from './order';
@@ -204,43 +210,41 @@ function fetchAndShowOrdersByRange(
   );
 }
 
-async function registerContentScript(isIframeWorker: boolean) {
-  const pgType = pageType.getPageType();
-
-  ports.addMessageListener(
-    msg => {
-      try {
-        handleMessageFromBackground(pgType, msg as Record<string, unknown>);
-      } catch (ex) {
-        console.error(`msg handler caught ${ex} while processing ${JSON.stringify(msg)}`);
-      }
+async function registerMessageHandler(
+  handler: (msg: Record<string, unknown>) => void,
+): Promise<chrome.runtime.Port | null> {
+  ports.addMessageListener(msg => {
+    try {
+      handler(msg as Record<string, unknown>);
+    } catch (ex) {
+      console.error(`msg handler caught ${ex} while processing ${JSON.stringify(msg)}`);
     }
-  );
+  });
 
   const bg_port = await ports.getBackgroundPort();
-
-  if (bg_port) {
-    if (isIframeWorker) {
-      void iframeWorker.requestInstructions(ports.getBackgroundPort);
-    }
-  } else {
-    console.warn('no background port in registerContentScript()');
+  if (!bg_port) {
+    console.warn('no background port in registerMessageHandler()');
   }
-
-  console.log('AZAD_DIAGNOSTICS: inject.ts script registered with background port');
+  return bg_port;
 }
 
-function handleMessageFromBackground(pageType: string, msg: Record<string, unknown>): void {
-  switch(pageType) {
-    case 'azad_inject':
-      handleMessageFromBackgroundToRootContentPage(msg);
-      break;
-    case 'azad_iframe_worker':
-      void iframeWorker.handleInstructionsResponse(msg);
-      break;
-    default:
-      console.warn('unknown pageType:', pageType);
+async function initialiseIframeWorker(): Promise<void> {
+  const bg_port = await registerMessageHandler(msg => {
+    void iframeWorker.handleInstructionsResponse(msg);
+  });
+
+  if (bg_port) {
+    void iframeWorker.requestInstructions(ports.getBackgroundPort);
   }
+  console.log('AZAD_DIAGNOSTICS: inject.ts iframe worker registered with background port');
+}
+
+async function initialiseRootPage(): Promise<void> {
+  await registerMessageHandler(handleMessageFromBackgroundToRootContentPage);
+  console.log('AZAD_DIAGNOSTICS: inject.ts root page registered with background port');
+
+  document.documentElement.setAttribute('data-azad-extension-id', chrome.runtime.id);
+  void periods.advertisePeriods();
 }
 
 function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknown>): void {
@@ -295,16 +299,14 @@ function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknow
         const scrapeId = msg.scrape_id as string | undefined;
         void (async () => {
           try {
-            if (!pageType.isWorker()) {
-              await azad_table.display(
-                Promise.resolve(msg.transactions as transaction.Transaction[]),
-                'transactions',
-                true,
-                ports.getBackgroundPort,
-                client,
-                () => isCurrentScrape(scrapeId),
-              );
-            }
+            await azad_table.display(
+              Promise.resolve(msg.transactions as transaction.Transaction[]),
+              'transactions',
+              true,
+              ports.getBackgroundPort,
+              client,
+              () => isCurrentScrape(scrapeId),
+            );
           } finally {
             await reportScrapeComplete(scrapeId);
           }
@@ -341,15 +343,17 @@ function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknow
 }
 
 async function initialiseContentScript(): Promise<void> {
+  if (pageType.isIframe() && !pageType.isWorker()) {
+    return;
+  }
+
   console.log('Amazon Order History Reporter content script initialising');
   console.log(git_hash.text());
 
-  const isWorker = pageType.isWorker();
-  await registerContentScript(isWorker);
-
-  if (!pageType.isIframe()) {
-    document.documentElement.setAttribute('data-azad-extension-id', chrome.runtime.id);
-    void periods.advertisePeriods();
+  if (pageType.isWorker()) {
+    await initialiseIframeWorker();
+  } else {
+    await initialiseRootPage();
   }
 }
 
