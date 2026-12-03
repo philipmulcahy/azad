@@ -31,7 +31,7 @@ const LEADING_CURRENCY_REGEX = new RegExp(`^${util.currencyRegex().source} *`);
 // - zero currency strings (e.g. "$0.00", "€0,00") -> 0
 // - '' (and falsy values loosely equal to '', such as 0) -> ''
 // - null / undefined / NaN -> 0
-function normalizeCellValue(x: azad_entity.Value): azad_entity.Value {
+export function normalizeCellValue(x: azad_entity.Value): azad_entity.Value {
   if (!x) {
     return x == '' ? '' : 0;
   }
