@@ -2,19 +2,12 @@
 
 import * as cacheStuff from './cachestuff';
 import * as extraction from './extraction';
-import * as lzjsImport from 'lzjs';
 import * as stats from './statistics';
 import * as strategy from './strategy';
 import * as transaction0 from './transaction0';
 import * as transaction1 from './transaction1';
 import * as transaction2 from './transaction2';
 import * as util from './util';
-
-// Cleanly cast the untyped third-party module import to a structural signature
-const lzjs = lzjsImport as unknown as {
-  compress: (s: string) => string;
-  decompress: (s: string) => string;
-};
 
 function getCache() {
   return cacheStuff.createLocalCache('TRANSACTIONS');
@@ -456,21 +449,17 @@ async function extractAllTransactionsWithScrolling(
 }
 
 async function getTransactionsFromCache(): Promise<Transaction[]> {
-  const compressed = await getCache().get(CACHE_KEY) as string | null;
+  const cached = await getCache().get(CACHE_KEY);
 
-  if (!compressed) {
+  if (!Array.isArray(cached)) {
     return [];
   }
 
-  const s = lzjs.decompress(compressed);
-  const ts = restoreDateObjects(JSON.parse(s));
-  return ts;
+  return restoreDateObjects(cached as Transaction[]);
 }
 
 function putTransactionsInCache(ts: Transaction[]): Promise<void> {
-  const s = JSON.stringify(ts);
-  const compressed = lzjs.compress(s);
-  return getCache().set(CACHE_KEY, compressed);
+  return getCache().set(CACHE_KEY, ts);
 }
 
 function restoreDateObjects(

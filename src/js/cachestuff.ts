@@ -373,7 +373,7 @@ class LocalCacheImpl {
 
       if (encoded == null || typeof encoded !== 'string') {
         console.debug('cachestuff.get did not find ', key);
-        throw new Error(key + ' not found');
+        return undefined;
       }
 
       let packed: PackedCacheEntry | null = null;
@@ -384,11 +384,11 @@ class LocalCacheImpl {
         console.error(
           'JSON.parse blew up with: ' + ex + ' while unpacking: ' + encoded
         );
-        throw ex;
+        return undefined;
       }
 
       if (!packed || !packed.value) {
-        throw new Error(key + ' not found');
+        return undefined;
       }
 
       if (maxAgeMillis !== undefined) {
@@ -397,7 +397,7 @@ class LocalCacheImpl {
         // !(age <= max) rather than age > max: a missing timestamp gives NaN.
         if (!(age <= maxAgeMillis)) {
           console.debug('cachestuff.get found an expired entry for', key);
-          throw new Error(key + ' expired');
+          return undefined;
         }
       }
 
@@ -414,7 +414,7 @@ class LocalCacheImpl {
           'JSON.parse blew up with: ' + ex + ' while unpacking: ' +
             decompressed
         );
-        throw ex;
+        return undefined;
       }
     } catch(err) {
       console.debug('cachestuff.get caught ', err, ' for ', key);
