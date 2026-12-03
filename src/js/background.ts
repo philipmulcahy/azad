@@ -9,6 +9,7 @@ import * as msg from './message_types';
 import * as remoteLog from './remote_log';
 import { ClearedScrapeResult, ScrapeManager, ScrapeSnapshot } from './scrape';
 import * as settings from './settings';
+import * as tabPorts from './tab_ports';
 import { v4 as uuidv4 } from 'uuid';
 
 export interface FetchUrlMessage {
@@ -58,8 +59,8 @@ export interface ScrapeCompleteMessage {
 
 export interface StatisticsUpdateMessage {
   action: 'statistics_update';
-  periods: number[];
-  [key: string]: unknown;
+  statistics?: Record<string, number>;
+  purpose?: string;
 }
 
 export interface FallbackPayloadMessage {
@@ -94,31 +95,7 @@ type IframeTaskMessage = FetchUrlMessage | ScrapeMessage;
 const content_ports: Record<string, chrome.runtime.Port> = {};
 let control_port: msg.ControlPort | null = null;
 
-class IframeWorkerTaskMap {
-  _map: Map<string, IframeTaskMessage>;
-
-  constructor() {
-    this._map = new Map<string, IframeTaskMessage>();
-  }
-
-  has(guid: string): boolean {
-    return this._map.has(guid);
-  }
-
-  get(guid: string): IframeTaskMessage | undefined {
-    return this._map.get(guid);
-  }
-
-  set(guid: string, instructions: IframeTaskMessage) {
-    this._map.set(guid, instructions);
-  }
-
-  keys(): string[] {
-    return [...this._map.keys()];
-  }
-}
-
-const iframeWorkerTaskSpecs = new IframeWorkerTaskMap();
+const iframeWorkerTaskSpecs = new Map<string, IframeTaskMessage>();
 const scrapes = new ScrapeManager(uuidv4);
 const SCRAPE_WATCHDOG_INTERVAL_MS = 10_000;
 let scrapeWatchdogTimer: ReturnType<typeof setInterval> | null = null;
@@ -162,6 +139,20 @@ function ensureScrapeWatchdog(): void {
   }, SCRAPE_WATCHDOG_INTERVAL_MS);
 }
 
+function safePostMessage(
+  port: chrome.runtime.Port,
+  message: unknown,
+  context: string,
+): boolean {
+  try {
+    port.postMessage(message);
+    return true;
+  } catch (ex) {
+    console.warn(`${context} caught`, ex);
+    return false;
+  }
+}
+
 function postControlMessage(message: msg.ControlPortMessage): void {
   if (!control_port) {
     return;
@@ -191,11 +182,11 @@ function publishScrapeState(
       : (scrapes.getActive(snapshot.id)?.portKey() ?? null);
 
   if (portKey && content_ports[portKey]) {
-    try {
-      content_ports[portKey].postMessage(message);
-    } catch (ex) {
-      console.debug('cannot post scrape_state to content port', ex);
-    }
+    safePostMessage(
+      content_ports[portKey],
+      message,
+      'publishScrapeState to content port',
+    );
   }
 }
 
@@ -219,32 +210,19 @@ async function getBestContentPortWithKey(): Promise<{
     active: true, lastFocusedWindow: true
   });
 
-  // sorted for consistency
-  const keys = Object.keys(content_ports)
-    .filter(k => k.startsWith('azad_inject:'))
-    .sort((a,b) => {
-      if (a>b) { return 1; }
-      else if (b>a) { return -1; }
-      else { return 0; }
-    });
-
-  console.log('getBestContentPort() keys:', keys);
-
-  for (const key of keys) {
-    const port = content_ports[key];
-    const sender: chrome.runtime.MessageSender = port.sender!;
-    const tab: chrome.tabs.Tab = sender.tab!;
-
-    try {
-      if (activeTab && tab.id == activeTab.id ) {
-        return { key, port };
-      }
-    } catch (ex) {
-      console.warn(ex);
-    }
+  const activePort = tabPorts.rootPortsInTab(content_ports, activeTab?.id)[0];
+  if (activePort) {
+    return {
+      key: tabPorts.getContentPortKey(activePort),
+      port: activePort,
+    };
   }
 
-  const fallbackKey = keys.at(0);
+  const fallbackKey = Object.keys(content_ports)
+    .filter(k => k.startsWith('azad_inject:'))
+    .sort()
+    .at(0);
+
   if (fallbackKey) {
     return { key: fallbackKey, port: content_ports[fallbackKey] };
   }
@@ -253,17 +231,12 @@ async function getBestContentPortWithKey(): Promise<{
 }
 
 function broadcastToRootContentPages(msg: BackgroundMessage): void {
-  const rootKeys = Object.keys(content_ports).filter(
-    k => k.startsWith('azad_inject'));
-
-  const rootPorts = rootKeys.map(rk => content_ports[rk]);
+  const rootPorts = Object.keys(content_ports)
+    .filter(k => k.startsWith('azad_inject:'))
+    .map(rk => content_ports[rk]);
 
   for (const port of rootPorts) {
-    try {
-      port.postMessage(msg);
-    } catch (ex) {
-      console.warn('error when sending msg to content port', ex);
-    }
+    safePostMessage(port, msg, 'broadcastToRootContentPages');
   }
 }
 
@@ -271,161 +244,199 @@ export async function sendToOneContentPage(msg: BackgroundMessage) {
   const target = await getBestContentPortWithKey();
 
   if (target) {
-    try {
-      console.log(`AZAD_DIAGNOSTICS: sendToOneContentPage sending to target port`);
-      target.port.postMessage(msg);
-    } catch (ex) {
-      console.warn(
-        'sendToOneContentPage caught', ex, 'when trying to post msg');
-    }
+    console.log('AZAD_DIAGNOSTICS: sendToOneContentPage sending to target port');
+    safePostMessage(target.port, msg, 'sendToOneContentPage');
   } else {
     console.warn(`AZAD_DIAGNOSTICS: sendToOneContentPage failed! no appropriate content page message port found. Current content_ports keys: ${Object.keys(content_ports).join(', ')}`);
   }
 }
 
-async function relayToParentOfIframe(
+function sendToContentPageInTab(
+  tabId: number | undefined,
+  msg: BackgroundMessage,
+): void {
+  const target = tabPorts.rootPortsInTab(content_ports, tabId)[0];
+
+  if (!target) {
+    console.warn(
+      'sendToContentPageInTab: no content page in tab',
+      tabId, '- falling back to active tab'
+    );
+    void sendToOneContentPage(msg);
+    return;
+  }
+
+  safePostMessage(target, msg, 'sendToContentPageInTab');
+}
+
+function relayToParentOfIframe(
   sender: chrome.runtime.MessageSender,
   msg: RelayToParentMessage,
-) {
-  const tabId = sender?.tab?.id?.toString() ?? '?';
-
-  const rootKeys = Object.keys(content_ports)
-      .filter(k => k.startsWith('azad_inject:'));
-
-  const rootPorts = rootKeys.map(k => content_ports[k]);
-
-  const sameTabPorts = rootPorts.filter(
-    p => (p.sender?.tab?.id?.toString() ?? '?') == tabId);
-
-  const target = sameTabPorts[0] ?? null;
+): void {
+  const target = tabPorts.rootPortsInTab(content_ports, sender?.tab?.id)[0] ?? null;
   if (target) {
     const nestedMsg = msg.msg;
     console.log('relaying msg to parent', nestedMsg.action, nestedMsg);
-    target.postMessage(nestedMsg);
+    safePostMessage(target, nestedMsg, 'relayToParentOfIframe');
   } else {
     console.warn('relayToParentOfIframe: no parent port found.');
   }
 }
 
-function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.runtime.Port) {
+function handleFetchUrl(msg: FetchUrlMessage, port: chrome.runtime.Port): void {
+  console.log('initiating fetch_url using iframe', msg);
+
+  iframeWorkerTaskSpecs.set(msg.guid, msg);
+  const active = scrapes.active();
+  if (
+    active &&
+    tabPorts.isPortOwnedByScrape(content_ports, port, active.portKey())
+  ) {
+    active.addIframeGuid(msg.guid);
+  }
+
+  sendToContentPageInTab(port.sender?.tab?.id, {
+    action: 'start_iframe_worker',
+    guid: msg.guid,
+    url: msg.url,
+    purpose: msg.purpose ?? 'fetch url',
+  });
+}
+
+function handleStatisticsUpdate(
+  msg: StatisticsUpdateMessage,
+  port: chrome.runtime.Port,
+): void {
+  const active = scrapes.active();
+  const fromActiveScrape =
+    !active ||
+    tabPorts.isPortOwnedByScrape(
+      content_ports,
+      port,
+      active.portKey(),
+      active.kind === 'transactions',
+    );
+
+  if (fromActiveScrape) {
+    postControlMessage(msg);
+  }
+
+  const statsMap = msg.statistics;
+  if (!active || !fromActiveScrape || !statsMap) {
+    return;
+  }
+
+  if (active.kind === 'transactions' && msg.purpose === 'transactions') {
+    const pages = statsMap.PAGE_COUNT ?? 0;
+    const found = statsMap.COMPLETED_COUNT ?? 0;
+    if (
+      active.updateProgress({
+        phase: `scraping transactions (page ${pages}, ${found} found)`,
+        completed: found,
+      })
+    ) {
+      publishScrapeState(active.snapshot());
+    }
+  } else if (active.kind === 'orders' && msg.purpose !== 'transactions') {
+    const completed =
+      (statsMap.COMPLETED_COUNT ?? 0) + (statsMap.CACHE_HIT_COUNT ?? 0);
+    const total =
+      completed +
+      (statsMap.QUEUED_COUNT ?? 0) +
+      (statsMap.RUNNING_COUNT ?? 0);
+    if (
+      total > 0 &&
+      active.updateProgress({
+        phase: `fetching ${active.tableType} (${completed}/${total} requests complete)`,
+        completed,
+        total,
+      })
+    ) {
+      publishScrapeState(active.snapshot());
+    }
+  }
+}
+
+function handleScrapeComplete(msg: ScrapeCompleteMessage): void {
+  if (!msg.scrape_id) {
+    return;
+  }
+
+  const ownerPortKey = scrapes.getActive(msg.scrape_id)?.portKey() ?? null;
+  const completed = scrapes.complete(msg.scrape_id);
+  console.log(
+    `scrape_complete for ${msg.scrape_id}: ${completed ? 'COMPLETED' : 'ignored (not active)'}`
+  );
+  if (completed) {
+    stopScrapeWatchdog();
+    publishScrapeState(completed, ownerPortKey);
+  }
+}
+
+function handleTransactions(
+  msg: FallbackPayloadMessage,
+  port: chrome.runtime.Port,
+): void {
+  console.log('forwarding transactions');
+  const scrapeId =
+    typeof msg.scrape_id === 'string' ? msg.scrape_id : undefined;
+  const targetScrape = scrapeId
+    ? scrapes.getActive(scrapeId)
+    : scrapes.active();
+
+  if (scrapeId && !targetScrape) {
+    console.log(`dropping stale transactions for inactive scrape ${scrapeId}`);
+    return;
+  }
+
+  const ownerPortKey = targetScrape?.portKey();
+  const ownerPort = ownerPortKey ? content_ports[ownerPortKey] : null;
+  if (
+    !ownerPort ||
+    !safePostMessage(ownerPort, msg, 'post transactions to owning port')
+  ) {
+    sendToContentPageInTab(port.sender?.tab?.id, msg);
+  }
+}
+
+async function handleRemoteLog(msg: RemoteLogMessage): Promise<void> {
+  const userId = await extpay.getLoginId();
+  const logMsg = msg.log_msg;
+  logMsg.userid = crypto.encrypt(userId);
+  await remoteLog.log(logMsg);
+}
+
+function handleMessageFromContentScript(
+  msg: BackgroundMessage,
+  port: chrome.runtime.Port,
+): void {
   try {
     console.log('handleMessageFromContentScript handling', msg.action);
     switch (msg.action) {
       case 'fetch_url':
-        {
-          console.log('initiating fetch_url using iframe', msg);
-
-          iframeWorkerTaskSpecs.set(
-            msg.guid,
-            msg,
-          );
-          scrapes.active()?.addIframeGuid(msg.guid);
-
-          const purpose = msg.purpose ?? 'fetch url';
-
-          sendToOneContentPage({
-            action: 'start_iframe_worker',
-            guid: msg.guid,
-            url: msg.url,
-            purpose,
-          });
-        }
+        handleFetchUrl(msg, port);
         break;
       case 'statistics_update':
-        if (control_port) {
-          try {
-            // Evaluated implicitly now because of structural StatisticsUpdateMessage definition
-            control_port.postMessage(msg);
-          } catch (ex) {
-            console.debug(
-              'cannot post stats msg to non-existent control port');
-          }
-        }
-
-        {
-          const active = scrapes.active();
-          const statsMap = msg.statistics as Record<string, number> | undefined;
-          if (active && statsMap) {
-            if (active.kind === 'transactions' && msg.purpose === 'transactions') {
-              const pages = statsMap.PAGE_COUNT ?? 0;
-              const found = statsMap.COMPLETED_COUNT ?? 0;
-              if (
-                active.updateProgress({
-                  phase: `scraping transactions (page ${pages}, ${found} found)`,
-                  completed: found,
-                })
-              ) {
-                publishScrapeState(active.snapshot());
-              }
-            } else if (active.kind === 'orders' && msg.purpose !== 'transactions') {
-              const completed =
-                (statsMap.COMPLETED_COUNT ?? 0) + (statsMap.CACHE_HIT_COUNT ?? 0);
-              const total =
-                completed +
-                (statsMap.QUEUED_COUNT ?? 0) +
-                (statsMap.RUNNING_COUNT ?? 0);
-              if (
-                total > 0 &&
-                active.updateProgress({
-                  phase: `fetching ${active.tableType} (${completed}/${total} requests complete)`,
-                  completed,
-                  total,
-                })
-              ) {
-                publishScrapeState(active.snapshot());
-              }
-            }
-          }
-        }
-
+        handleStatisticsUpdate(msg, port);
         break;
       case 'get_iframe_task_instructions':
         {
-          if (!iframeWorkerTaskSpecs.has(msg.guid)) {
+          const instructions = iframeWorkerTaskSpecs.get(msg.guid);
+          if (!instructions) {
             console.error('I have no instruction for guid:', msg.guid);
             break;
           }
-
-          const instructions = iframeWorkerTaskSpecs.get(msg.guid);
-          if (instructions) {
-            port.postMessage(instructions);
-          }
+          port.postMessage(instructions);
         }
-
         break;
       case 'keepalive':
         console.debug('got keepalive');
         break;
       case 'scrape_complete':
-        if (msg.scrape_id) {
-          const ownerPortKey = scrapes.getActive(msg.scrape_id)?.portKey() ?? null;
-          const completed = scrapes.complete(msg.scrape_id);
-          console.log(
-            `scrape_complete for ${msg.scrape_id}: ${completed ? 'COMPLETED' : 'ignored (not active)'}`
-          );
-          if (completed) {
-            stopScrapeWatchdog();
-            publishScrapeState(completed, ownerPortKey);
-          }
-        }
+        handleScrapeComplete(msg);
         break;
       case 'transactions':
-        console.log('forwarding transactions');
-        {
-          const active = scrapes.active();
-          const ownerPortKey = active?.portKey();
-          const ownerPort = ownerPortKey ? content_ports[ownerPortKey] : null;
-          if (ownerPort) {
-            try {
-              ownerPort.postMessage(msg);
-            } catch (ex) {
-              console.warn('failed to post transactions to owning port', ex);
-              sendToOneContentPage(msg);
-            }
-          } else {
-            sendToOneContentPage(msg);
-          }
-        }
+        handleTransactions(msg, port);
         break;
       case 'relay_to_parent':
         if (
@@ -437,18 +448,9 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
         if (port.sender) {
           relayToParentOfIframe(port.sender, msg);
         }
-
         break;
       case 'remote_log_with_user_id':
-        (
-          async () => {
-            const userId = await extpay.getLoginId();
-            const encryptedUserId = crypto.encrypt(userId);
-            const logMsg = msg.log_msg;
-            logMsg.userid = encryptedUserId;
-            await remoteLog.log(logMsg);
-          }
-        )();
+        void handleRemoteLog(msg);
         break;
       default:
         console.debug('unknown action: ' + (msg as BackgroundMessage).action);
@@ -460,110 +462,121 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
   }
 }
 
+async function handleStartScrape(msg: ScrapeMessage): Promise<void> {
+  const table_type = msg.table_type || 'orders';
+  const isTransactions = table_type == 'transactions';
+  const guid = isTransactions ? uuidv4() : undefined;
+  const label = describeScrape(msg);
+  const started = scrapes.tryStart(
+    label,
+    isTransactions ? 'transactions' : 'orders',
+    guid,
+    table_type,
+  );
+
+  if (!started.ok) {
+    console.warn(
+      `Refusing scrape (${label}): scrape ${started.active.id} (${started.active.label}) is already running`
+    );
+    postControlMessage({
+      action: 'scrape_refused',
+      active_label: started.active.label,
+      scrape: started.active,
+    });
+    return;
+  }
+
+  if (started.expired) {
+    handleExpiredScrape(started.expired);
+  }
+
+  const scrape = started.scrape;
+  const scrapeId = scrape.id;
+  ensureScrapeWatchdog();
+  publishScrapeState(scrape.snapshot());
+
+  const target = await getBestContentPortWithKey();
+  if (!target) {
+    console.warn(
+      `AZAD_DIAGNOSTICS: no appropriate content page port found for scrape ${scrapeId}; failing scrape`
+    );
+    const failed = scrapes.fail(scrapeId, 'no Amazon tab found');
+    if (failed) {
+      stopScrapeWatchdog();
+      publishScrapeState(failed);
+    }
+    return;
+  }
+
+  if (!scrapes.getActive(scrapeId) || !scrape.bindPort(target.key)) {
+    console.log(`scrape ${scrapeId} was cleared before dispatch; not starting`);
+    return;
+  }
+
+  publishScrapeState(scrape.snapshot(), target.key);
+
+  try {
+    if (isTransactions && guid) {
+      const updatedMsg: ScrapeMessage = {
+        ...msg,
+        action: 'scrape_transactions',
+        client: 'Azad UI',
+        guid,
+        scrape_id: scrapeId,
+      };
+      iframeWorkerTaskSpecs.set(guid, updatedMsg);
+      target.port.postMessage({
+        action: 'start_iframe_worker',
+        url: '/cpe/yourpayments/transactions',
+        guid,
+        purpose: 'scrape transactions',
+      });
+      scrape.markRunning('scraping transactions');
+    } else {
+      const taggedMsg: ScrapeMessage = { ...msg, scrape_id: scrapeId };
+      console.debug('forwarding:', taggedMsg);
+      target.port.postMessage(taggedMsg);
+      scrape.markRunning(`fetching ${scrape.tableType}`);
+    }
+    publishScrapeState(scrape.snapshot(), target.key);
+  } catch (ex) {
+    console.warn(
+      'handleStartScrape caught', ex, 'when dispatching scrape; failing scrape'
+    );
+    const failed = scrapes.fail(scrapeId, 'dispatch failed');
+    if (failed) {
+      stopScrapeWatchdog();
+      publishScrapeState(failed, target.key);
+    }
+  }
+}
+
+function handleAbortScrape(msg: FallbackPayloadMessage): void {
+  const aborted = scrapes.abort();
+  stopScrapeWatchdog();
+  console.log(
+    'abort received: scrape aborted',
+    aborted ? `(was ${aborted.snapshot.id}: ${aborted.snapshot.label})` : '(was idle)'
+  );
+  broadcastToRootContentPages(msg);
+  for (const guid of aborted?.iframeGuids ?? []) {
+    broadcastToRootContentPages({
+      action: 'remove_iframe_worker',
+      guid,
+    });
+  }
+  if (aborted) {
+    publishScrapeState(aborted.snapshot, aborted.ownerPortKey);
+  }
+}
+
 async function handleMessageFromControl(msg: BackgroundMessage) {
   try {
     console.log('handleMessageFromControl handling', msg);
     switch (msg.action) {
       case 'scrape_years':
       case 'scrape_range':
-        {
-          const table_type = msg.table_type || 'orders';
-          const isTransactions = table_type == 'transactions';
-          const guid = isTransactions ? uuidv4() : undefined;
-          const label = describeScrape(msg);
-          const started = scrapes.tryStart(
-            label,
-            isTransactions ? 'transactions' : 'orders',
-            guid,
-            table_type,
-          );
-
-          if (!started.ok) {
-            console.warn(
-              `Refusing scrape (${label}): scrape ${started.active.id} (${started.active.label}) is already running`
-            );
-            postControlMessage({
-              action: 'scrape_refused',
-              active_label: started.active.label,
-              scrape: started.active,
-            });
-            break;
-          }
-
-          if (started.expired) {
-            handleExpiredScrape(started.expired);
-          }
-
-          const scrape = started.scrape;
-          const scrapeId = scrape.id;
-          ensureScrapeWatchdog();
-          publishScrapeState(scrape.snapshot());
-
-          const target = await getBestContentPortWithKey();
-
-          if (!target) {
-            console.warn(
-              `AZAD_DIAGNOSTICS: no appropriate content page port found for scrape ${scrapeId}; failing scrape`
-            );
-            const failed = scrapes.fail(scrapeId, 'no Amazon tab found');
-            stopScrapeWatchdog();
-            if (failed) {
-              publishScrapeState(failed);
-            }
-            break;
-          }
-
-          if (!scrapes.getActive(scrapeId) || !scrape.bindPort(target.key)) {
-            console.log(
-              `scrape ${scrapeId} was cleared before dispatch; not starting`
-            );
-            break;
-          }
-
-          publishScrapeState(scrape.snapshot(), target.key);
-
-          try {
-            if (isTransactions && guid) {
-              const purpose = 'scrape transactions';
-
-              const updatedMsg: ScrapeMessage = {
-                ...msg,
-                action: 'scrape_transactions',
-                client: 'Azad UI',
-                guid: guid,
-                scrape_id: scrapeId,
-              };
-
-              const url = '/cpe/yourpayments/transactions';
-
-              iframeWorkerTaskSpecs.set(guid, updatedMsg);
-
-              target.port.postMessage(
-                {action: 'start_iframe_worker', url, guid, purpose}
-              );
-              scrape.markRunning('scraping transactions');
-            } else {
-              const taggedMsg: ScrapeMessage = {
-                ...msg,
-                scrape_id: scrapeId,
-              };
-              console.debug('forwarding:', taggedMsg);
-              target.port.postMessage(taggedMsg);
-              scrape.markRunning(`fetching ${scrape.tableType}`);
-            }
-            publishScrapeState(scrape.snapshot(), target.key);
-          } catch (ex) {
-            console.warn(
-              'handleMessageFromControl caught', ex, 'when dispatching scrape; failing scrape'
-            );
-            const failed = scrapes.fail(scrapeId, 'dispatch failed');
-            stopScrapeWatchdog();
-            if (failed) {
-              publishScrapeState(failed, target.key);
-            }
-          }
-        }
-
+        await handleStartScrape(msg);
         break;
       case 'check_feature_authorized':
         handleAuthorisationRequest(msg, control_port);
@@ -581,31 +594,14 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
         extpay.display_console();
         break;
       case 'clear_cache':
-        void cachestuff.clearAllCachesInBackground();
+        await cachestuff.clearAllCachesInBackground();
         broadcastToRootContentPages(msg);
         break;
       case 'force_logout':
         broadcastToRootContentPages(msg);
         break;
       case 'abort':
-        {
-          const aborted = scrapes.abort();
-          stopScrapeWatchdog();
-          console.log(
-            'abort received: scrape aborted',
-            aborted ? `(was ${aborted.snapshot.id}: ${aborted.snapshot.label})` : '(was idle)'
-          );
-          broadcastToRootContentPages(msg);
-          for (const guid of aborted?.iframeGuids ?? []) {
-            broadcastToRootContentPages({
-              action: 'remove_iframe_worker',
-              guid,
-            });
-          }
-          if (aborted) {
-            publishScrapeState(aborted.snapshot, aborted.ownerPortKey);
-          }
-        }
+        handleAbortScrape(msg);
         break;
       default:
         console.warn('unknown action: ' + (msg as BackgroundMessage).action);
@@ -621,26 +617,23 @@ function registerConnectionListener() {
     console.log('new connection from ' + port.name);
     const portNamePrefix = port.name.split(':')[0];
 
-    function getContentPortKey(port: chrome.runtime.Port): string {
-      const name = port?.name;
-      const tabId = port?.sender?.tab?.id?.toString() ?? '?';
-      const url = port?.sender?.url ?? '?';
-      const key = `${name}#${tabId}#${url}`;
-      return key;
-    }
-
     switch (portNamePrefix) {
       case 'azad_inject':
       case 'azad_iframe_worker':
         {
-          const portKey = getContentPortKey(port);
+          const portKey = tabPorts.getContentPortKey(port);
           console.log('adding content port', portKey);
           content_ports[portKey] = port;
 
           port.onDisconnect.addListener(() => {
-            const key = getContentPortKey(port);
+            const key = tabPorts.getContentPortKey(port);
 
             if (key != null && typeof(key) != 'undefined') {
+              if (content_ports[key] !== port) {
+                console.log('ignoring disconnect for superseded port', key);
+                return;
+              }
+
               console.log('removing disconnected port', key);
               delete content_ports[key];
               const failed = scrapes.failForPort(key, 'tab disconnected');
@@ -705,7 +698,7 @@ function registerRightClickActions() {
     console.log(ex);
   }
 
-  chrome.contextMenus.onClicked.addListener((info) => {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
     console.log('context menu item: ' + info.menuItemId + ' clicked;');
 
     if (info.menuItemId == 'save_order_debug_info') {
@@ -718,7 +711,7 @@ function registerRightClickActions() {
 
           console.log(`requesting dump_order_detail for  ${order_id}`);
 
-          broadcastToRootContentPages({
+          sendToContentPageInTab(tab?.id, {
             action: 'dump_order_detail',
             order_id: order_id,
           });

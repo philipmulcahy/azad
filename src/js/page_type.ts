@@ -50,3 +50,7 @@ export function getPageType(): string {
     'azad_inject';
 }
 
+export function isSignInPage(url: string): boolean {
+  return url.includes('/ap/signin') || url.includes('/signin?');
+}
+

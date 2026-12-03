@@ -94,4 +94,72 @@ describe('cache operations', () => {
     ]);
   });
 
+  test('registerCacheListenerInBackgroundPage replies with ok/error and returns false for unknown actions', async () => {
+    type Listener = (
+      request: { action: string; key?: string; value?: unknown },
+      sender: unknown,
+      responseCallback: (resp: unknown) => void,
+    ) => boolean;
+
+    let capturedListener: Listener | null = null;
+    const origChrome = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = {
+      runtime: {
+        onMessage: {
+          addListener: (fn: Listener) => {
+            capturedListener = fn;
+          },
+        },
+      },
+    };
+
+    try {
+      const mockStore = {
+        get: async (k: string) => (k === 'good' ? 'val' : Promise.reject(new Error('boom'))),
+        keys: async () => ['good'],
+        set: async () => Promise.reject(new Error('QUOTA_BYTES quota exceeded')),
+        remove: async () => {},
+      };
+
+      cachestuff.registerCacheListenerInBackgroundPage(mockStore);
+      expect(capturedListener).not.toBeNull();
+
+      // Unrecognized action must return false so the message channel is not held open.
+      const unknownCb = jest.fn();
+      expect(
+        capturedListener!({ action: 'open_tab' }, {}, unknownCb)
+      ).toBe(false);
+      expect(unknownCb).not.toHaveBeenCalled();
+
+      // Successful get returns { ok: true, value }.
+      const okResp = await new Promise<unknown>((resolve) => {
+        const keepOpen = capturedListener!(
+          { action: 'azad-cache-get', key: 'good' },
+          {},
+          resolve,
+        );
+        expect(keepOpen).toBe(true);
+      });
+      expect(okResp).toEqual({ ok: true, value: 'val' });
+
+      // Failed set returns { ok: false, error } instead of silently dropping responseCallback.
+      const errResp = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
+        const keepOpen = capturedListener!(
+          { action: 'azad-cache-set', key: 'k', value: 'v' },
+          {},
+          (r) => resolve(r as { ok: boolean; error?: string }),
+        );
+        expect(keepOpen).toBe(true);
+      });
+      expect(errResp.ok).toBe(false);
+      expect(errResp.error).toContain('QUOTA_BYTES');
+    } finally {
+      if (origChrome === undefined) {
+        delete (globalThis as { chrome?: unknown }).chrome;
+      } else {
+        (globalThis as { chrome?: unknown }).chrome = origChrome;
+      }
+    }
+  });
+
 });

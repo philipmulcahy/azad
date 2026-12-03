@@ -118,7 +118,7 @@ async function setCheckboxElemClickHandlers(
             value = false;
           }
         }
-        storeBoolean(key, value);
+        await storeBoolean(key, value);
         if (elem) {
           updateCheckBoxElement(elem, value);
         }
@@ -181,8 +181,7 @@ export async function registerTableTypeRadioButtons() {
         if (!show_shipment_info) {
           // They're asking for the shipments table, so they might be confused
           // if most/all of the shipment related columns are missing.
-          document.getElementById('show_shipment_info')!
-                  .dispatchEvent(new Event('click'));
+          await storeBoolean('show_shipment_info', true);
         }
       }
       reflow(clicked!.parentElement!.parentElement as HTMLElement);
@@ -228,33 +227,43 @@ export function storeString(key: string, value: string): Promise<void> {
   return store<string>(key, value);
 }
 
+let storeChain: Promise<void> = Promise.resolve();
+
 function store<T>(key: string, value: T): Promise<void> {
-  return new Promise<void>( function( resolve, reject ) {
-    chrome.storage.sync.get(
-      EXTENSION_KEY,
-      function(entries) {
-        const settings = getSettings(entries);
-        settings[key] = value;
-        const stringified_settings =  JSON.stringify(settings);
-        const updated_entry: Record<string, string> = {};
-        updated_entry[EXTENSION_KEY] = stringified_settings;
-        chrome.storage.sync.set(
-          updated_entry,
-          function() {
-            if (chrome.runtime.lastError) {
-              const msg = 'settings (maybe) not written: ' +
-                chrome.runtime.lastError.message;
-              console.warn(msg);
-              reject(msg);
-            } else {
-              console.info('settings written:', updated_entry);
-              resolve();
+  const next = storeChain
+    .catch(() => {})
+    .then(
+      () =>
+        new Promise<void>(function(resolve, reject) {
+          chrome.storage.sync.get(
+            EXTENSION_KEY,
+            function(entries) {
+              const settings = getSettings(entries);
+              settings[key] = value;
+              const stringified_settings = JSON.stringify(settings);
+              const updated_entry: Record<string, string> = {};
+              updated_entry[EXTENSION_KEY] = stringified_settings;
+              chrome.storage.sync.set(
+                updated_entry,
+                function() {
+                  if (chrome.runtime.lastError) {
+                    const msg = 'settings (maybe) not written: ' +
+                      chrome.runtime.lastError.message;
+                    console.warn(msg);
+                    reject(msg);
+                  } else {
+                    console.info('settings written:', updated_entry);
+                    resolve();
+                  }
+                }
+              );
             }
-          }
-        );
-      }
+          );
+        })
     );
-  });
+
+  storeChain = next;
+  return next;
 }
 
 export function getBoolean(key: string): Promise<boolean> {

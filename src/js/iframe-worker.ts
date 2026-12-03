@@ -78,6 +78,10 @@ import * as transaction from './transaction';
 import * as util from './util';
 import { v4 as uuidv4 } from 'uuid';
 
+// How long fetchURL waits for its iframe worker to answer: the page has to
+// load, and then waitForXPathToMatch may poll for up to 10s.
+export const FETCH_URL_TIMEOUT_MILLIS = 60 * 1000;
+
 const IFRAME_CLASS = 'azad-iframe-worker';
 const IFRAME_CONTAINER_CLASS = 'azad-iframe-worker-container';
 const IFRAME_BOX_ID = 'azad-iframe-box';
@@ -259,12 +263,15 @@ function removeThisIframe(): void {
  * @param url the URL whose HTML we desire.
  * @param xpath that will match when the HTML is properly "baked".
  * @param purpose visual note about why this execution task is active
+ * @param timeoutMillis give up (and remove the iframe) after this long.
  * @returns
+ * @throws string: starts with "Timed out" if the worker never answered.
  */
 export function fetchURL(
   url: string,
   xpath: string,
   purpose: string,
+  timeoutMillis: number = FETCH_URL_TIMEOUT_MILLIS,
 ): Promise<FetchResponse> {
   const guid: string = uuidv4();
 
@@ -277,37 +284,64 @@ export function fetchURL(
   };
 
   return new Promise<FetchResponse>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+
+    const listener = (msg: unknown) => {
+      const response = msg as FetchUrlResponseWithGuid;
+      if (response.action != 'fetch_url_response') {
+        return;
+      }
+
+      if (response.guid != guid) {
+        return;
+      }
+
+      finish();
+
+      if (response.status != 'OK') {
+        reject(response.status);
+        return;
+      }
+
+      resolve({
+        url,
+        html: response.html,
+      });
+    };
+
+    const finish = () => {
+      clearTimeout(timer);
+      ports.removeMessageListener(listener);
+    };
+
+    timer = setTimeout(() => {
+      finish();
+
+      if (!pageType.isIframe()) {
+        removeIframeWorker(guid);
+      }
+
+      // request.ts treats a rejection starting with "Timed out" as a timeout.
+      const msg = `Timed out after ${timeoutMillis}ms waiting for iframe ` +
+                  `worker ${guid} to fetch ${url}`;
+
+      console.warn(msg);
+      reject(msg);
+    }, timeoutMillis);
+
     ports.getBackgroundPort().then((port) => {
       if (!port) {
+        finish();
         reject('Could not obtain background port');
         return;
       }
 
-      ports.addMessageListener((msg: unknown) => {
-        const response = msg as FetchUrlResponseWithGuid;
-        if (response.action != 'fetch_url_response') {
-          return;
-        }
-
-        if (response.guid != guid) {
-          return;
-        }
-
-        if (response.status != 'OK') {
-          reject(response.status);
-          return;
-        }
-
-        resolve({
-          url,
-          html: response.html,
-        });
-      });
-
+      ports.addMessageListener(listener);
       port.postMessage(requestMsg);
       console.log('fetchURL requested', url, xpath, guid);
     }).catch((ex) => {
       console.error('failed to post message to background script', ex);
+      finish();
       reject(ex);
     });
   });
@@ -325,19 +359,25 @@ export async function handleInstructionsResponse(msg: unknown): Promise<void> {
     case 'scrape_transactions':
       {
         const scrapeId = typedMsg.scrape_id;
+        let published = false;
         try {
-          if (
+          if (pageType.isSignInPage(document.URL)) {
+            console.warn(
+              'scrape_transactions was redirected to sign-in:', document.URL
+            );
+          } else if (
             Object.prototype.hasOwnProperty.call(typedMsg, 'start_date') &&
             Object.prototype.hasOwnProperty.call(typedMsg, 'end_date')
           ) {
             const dateMessage = typedMsg as { start_date: string; end_date: string; client?: string };
             const startDate = new Date(dateMessage.start_date);
             const endDate = new Date(dateMessage.end_date);
-            await transaction.reallyScrapeAndPublish(
+            published = await transaction.reallyScrapeAndPublish(
               ports.getBackgroundPort,
               startDate,
               endDate,
               typedMsg.client ?? '',
+              scrapeId,
             );
           } else if (Object.prototype.hasOwnProperty.call(typedMsg, 'years')) {
             const years = (typedMsg.years as string[]).map(ys => +ys).sort();
@@ -346,15 +386,16 @@ export async function handleInstructionsResponse(msg: unknown): Promise<void> {
             const startDate = new Date(minYear, 0);
             const endDate = new Date(maxYear, 11, 31, 23, 59, 59, 999);
 
-            await transaction.reallyScrapeAndPublish(
+            published = await transaction.reallyScrapeAndPublish(
               ports.getBackgroundPort,
               startDate,
               endDate,
               typedMsg.client ?? '',
+              scrapeId,
             );
           }
         } finally {
-          if (scrapeId) {
+          if (scrapeId && !published) {
             try {
               const port = await ports.getBackgroundPort();
               port?.postMessage({
@@ -371,14 +412,35 @@ export async function handleInstructionsResponse(msg: unknown): Promise<void> {
       break;
     case 'fetch_url':
       {
+        const completionXPath: string = typedMsg.xpath;
+        const guid: string = typedMsg.guid;
+
+        const respond = async (html: string, status: string) => {
+          await relayToParent({
+            action: 'fetch_url_response',
+            url: typedMsg.url,
+            html,
+            guid,
+            status,
+          });
+
+          await removeThisIframe();
+        };
+
+        if (pageType.isSignInPage(document.URL)) {
+          const msg = `fetch_url for ${typedMsg.url} was redirected to ` +
+                      `sign-in: ${document.URL}`;
+          console.warn(msg);
+          await respond('', msg);
+          break;
+        }
+
         if (typedMsg.url != document.documentURI) {
           console.log(
             'fetch_url redirected from', typedMsg.url, 'to', document.documentURI
           );
         }
 
-        const completionXPath: string = typedMsg.xpath;
-        const guid: string = typedMsg.guid;
         let html = '';
         let status = 'OK';
 
@@ -388,15 +450,7 @@ export async function handleInstructionsResponse(msg: unknown): Promise<void> {
           status = ex as string;
         }
 
-        await relayToParent({
-          action: 'fetch_url_response',
-          url: typedMsg.url,
-          html,
-          guid,
-          status,
-        });
-
-        await removeThisIframe();
+        await respond(html, status);
       }
       break;
     default:

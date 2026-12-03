@@ -102,4 +102,10 @@ describe('page_type window classification', () => {
     expect(pageType.getWorkerGuid()).toBeNull();
     expect(pageType.getPageType()).toEqual('azad_inject');
   });
+
+  test('isSignInPage detects Amazon sign-in URLs', () => {
+    expect(pageType.isSignInPage('https://www.amazon.com/ap/signin?openid.pape=1')).toBe(true);
+    expect(pageType.isSignInPage('https://www.amazon.co.uk/signin?foo=bar')).toBe(true);
+    expect(pageType.isSignInPage('https://www.amazon.com/your-orders/orders')).toBe(false);
+  });
 });

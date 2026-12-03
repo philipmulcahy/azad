@@ -173,7 +173,7 @@ function startPeriodsLoop(): void {
       const months = newPeriods.filter(p => (p <= 12));
       const years = newPeriods.filter(p => (p >= 2000));
       oldPeriods = newPeriods;
-      await showMonthsButtons(months);
+      showMonthsButtons(months);
       showYearButtons(years);
     }
   }
@@ -190,26 +190,33 @@ function handleAuthorisationMessage(authorised: boolean): void {
   $('#azad_extensionpay_status').html(authorised_html);
 }
 
+function postToBackground(msg: Record<string, unknown>, label: string): void {
+  if (!background_port) {
+    console.warn(`${label}: background_port not set`);
+    return;
+  }
+
+  try {
+    console.log(label);
+    background_port.postMessage(msg);
+  } catch (ex) {
+    console.warn(`${label} failed:`, ex);
+  }
+}
+
 function registerActionButtons() {
   try {
-    $('#azad_clear_cache').on('click', () => {
-      if (background_port) {
-        console.log('clear cache clicked');
-        background_port.postMessage({action: 'clear_cache'});
-      } else {
-        console.warn('clear cache clicked, but I have no background port');
-      }
-    });
+    const simpleActions: [string, string, string][] = [
+      ['#azad_clear_cache', 'clear_cache', 'clear cache clicked'],
+      ['#azad_force_logout', 'force_logout', 'force logout clicked'],
+      ['#azad_payment_ui_button', 'show_payment_ui', 'show payment UI clicked'],
+      ['#azad_extpay_login_button', 'show_extpay_login_ui', 'show extpay login clicked'],
+      ['#azad_extpay_console_button', 'show_extpay_console', 'show extpay console clicked'],
+    ];
 
-    $('#azad_force_logout').on('click', () => {
-      console.log('force logout clicked');
-      if (background_port) {
-        console.log('force logout clicked');
-        background_port.postMessage({action: 'force_logout'});
-      } else {
-        console.warn('force logout clicked, but I have no background port');
-      }
-    });
+    for (const [selector, action, label] of simpleActions) {
+      $(selector).on('click', () => postToBackground({ action }, label));
+    }
 
     $('#azad_stop').on('click', () => {
       console.log('stop clicked');
@@ -219,33 +226,6 @@ function registerActionButtons() {
     $('#azad_hide_controls').on('click', () => {
       console.log('closing popup');
       window.close();
-    });
-
-    $('#azad_payment_ui_button').on('click', () => {
-      if (background_port) {
-        console.log('show payment UI clicked');
-        background_port.postMessage({action: 'show_payment_ui'});
-      } else {
-        console.warn('show payment UI clicked, but I have no background port');
-      }
-    });
-
-    $('#azad_extpay_login_button').on('click', () => {
-      if (background_port) {
-        console.log('show extpay login clicked');
-        background_port.postMessage({action: 'show_extpay_login_ui'});
-      } else {
-        console.warn('show extpay log-in UI clicked, but I have no background port');
-      }
-    });
-
-    $('#azad_extpay_console_button').on('click', () => {
-      if (background_port) {
-        console.log('show extpay console clicked');
-        background_port.postMessage({action: 'show_extpay_console'});
-      } else {
-        console.warn('show extpay console clicked, but I have no background port');
-      }
     });
   } catch(ex) {
     console.warn('registerActionButtons caught: ' + ex);
@@ -263,17 +243,30 @@ function registerPageButtons(): void {
   });
 }
 
-function showYearButtons(years: number[]) {
-  console.log('show year buttons', years);
-  const got_some_years: boolean = years.length > 0;
-  $('.azad_year_button').remove();
-  maybeShowMissingYearsMessage(got_some_years);
-  years.sort().reverse().forEach( year => {
+function renderPeriodButtons(
+  buttonClass: string,
+  values: number[],
+  formatLabel: (v: number) => string,
+  handler: (evt: JQuery.TriggeredEvent<HTMLElement, undefined, HTMLElement, HTMLElement>) => Promise<void>,
+): void {
+  $(`.${buttonClass}`).remove();
+  values.forEach(v => {
     $('#azad_year_list').append(
-      '<button class="azad_year_button" value="' + year + '">' + year + '</button>'
+      `<button class="${buttonClass}" value="${v}">${formatLabel(v)}</button>`
     );
   });
-  $('.azad_year_button').on('click', handleYearClick);
+  $(`.${buttonClass}`).on('click', handler);
+}
+
+function showYearButtons(years: number[]) {
+  console.log('show year buttons', years);
+  maybeShowMissingYearsMessage(years.length > 0);
+  renderPeriodButtons(
+    'azad_year_button',
+    years.sort().reverse(),
+    year => String(year),
+    handleYearClick,
+  );
 }
 
 function maybeShowMissingYearsMessage(gotSomeYears: boolean) {
@@ -292,43 +285,42 @@ function maybeShowMissingYearsMessage(gotSomeYears: boolean) {
       'this article</a> for more.';
 }
 
-async function showMonthsButtons(month_counts: number[]): Promise<void> {
+function showMonthsButtons(month_counts: number[]): void {
   console.log('show month buttons', month_counts);
-  $('.azad_months_button').remove();
-  const classes = 'azad_months_button';
-  console.log('showMonthButtons(...) classes = ' + classes);
-  month_counts.sort().forEach( month_count => {
-    $('#azad_year_list').append(
-      '<button class="' + classes + '" value="' + month_count + '" >' +
-      month_count + 'm</button>'
-    );
-  });
-  console.log('showMonthButtons(...) buttons placed');
-  $('.azad_months_button').on('click', handleMonthsClick);
-  console.log('showMonthButtons(...) buttons wired up');
+  renderPeriodButtons(
+    'azad_months_button',
+    month_counts.sort(),
+    month_count => `${month_count}m`,
+    handleMonthsClick,
+  );
+}
+
+async function startScrape(
+  uiLabel: number[],
+  payload: Record<string, unknown>,
+  logLabel: string,
+): Promise<void> {
+  activateScrapingUI(uiLabel);
+  const tableType = await settings.getString('azad_table_type');
+  postToBackground(
+    {
+      ...payload,
+      table_type: tableType,
+      client: 'Azad UI',
+    },
+    logLabel,
+  );
 }
 
 async function handleYearClick(evt: JQuery.TriggeredEvent<HTMLElement, undefined, HTMLElement, HTMLElement>) {
   const button = evt.target as HTMLButtonElement;
   const year: number = parseInt(button.value);
   const years: number[] = [year];
-  activateScrapingUI(years);
-  const tableType = await settings.getString('azad_table_type');
-  if (background_port) {
-    console.log('sending scrape_years', year, 'message');
-    try {
-      background_port.postMessage({
-        action: 'scrape_years',
-        years: years,
-        table_type: tableType,
-        client: 'Azad UI',
-      });
-    } catch (ex) {
-      console.log(ex);
-    }
-  } else {
-    console.warn('background_port not set');
-  }
+  await startScrape(
+    years,
+    { action: 'scrape_years', years },
+    `sending scrape_years ${year} message`,
+  );
 }
 
 function setVersion() {
@@ -346,26 +338,15 @@ async function handleMonthsClick(evt: JQuery.TriggeredEvent<HTMLElement, undefin
   const month_count = Number(button.value);
   const end_date = new Date();
   const start_date = util.subtract_months(end_date, month_count);
-  activateScrapingUI([month_count]);
-  const tableType = await settings.getString('azad_table_type');
-  if (background_port) {
-    console.log('sending scrape_range', start_date, end_date, 'message');
-    background_port.postMessage({
-      action: 'scrape_range',
-      start_date: start_date,
-      end_date: end_date,
-      table_type: tableType,
-      client: 'Azad UI',
-    });
-  } else {
-    console.warn('background_port not set');
-  }
+  await startScrape(
+    [month_count],
+    { action: 'scrape_range', start_date, end_date },
+    `sending scrape_range ${start_date} ${end_date} message`,
+  );
 }
 
 function handleStopClick() {
-  if (background_port) {
-    background_port.postMessage({action: 'abort'});
-  }
+  postToBackground({ action: 'abort' }, 'sending abort message');
   activateIdle();
   updateStateText('Scrape cancelled');
 }
