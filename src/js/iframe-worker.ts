@@ -359,6 +359,7 @@ export async function handleInstructionsResponse(msg: unknown): Promise<void> {
     case 'scrape_transactions':
       {
         const scrapeId = typedMsg.scrape_id;
+        let published = false;
         try {
           if (pageType.isSignInPage(document.URL)) {
             console.warn(
@@ -371,11 +372,12 @@ export async function handleInstructionsResponse(msg: unknown): Promise<void> {
             const dateMessage = typedMsg as { start_date: string; end_date: string; client?: string };
             const startDate = new Date(dateMessage.start_date);
             const endDate = new Date(dateMessage.end_date);
-            await transaction.reallyScrapeAndPublish(
+            published = await transaction.reallyScrapeAndPublish(
               ports.getBackgroundPort,
               startDate,
               endDate,
               typedMsg.client ?? '',
+              scrapeId,
             );
           } else if (Object.prototype.hasOwnProperty.call(typedMsg, 'years')) {
             const years = (typedMsg.years as string[]).map(ys => +ys).sort();
@@ -384,15 +386,16 @@ export async function handleInstructionsResponse(msg: unknown): Promise<void> {
             const startDate = new Date(minYear, 0);
             const endDate = new Date(maxYear, 11, 31, 23, 59, 59, 999);
 
-            await transaction.reallyScrapeAndPublish(
+            published = await transaction.reallyScrapeAndPublish(
               ports.getBackgroundPort,
               startDate,
               endDate,
               typedMsg.client ?? '',
+              scrapeId,
             );
           }
         } finally {
-          if (scrapeId) {
+          if (scrapeId && !published) {
             try {
               const port = await ports.getBackgroundPort();
               port?.postMessage({

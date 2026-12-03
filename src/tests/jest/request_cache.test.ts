@@ -53,11 +53,11 @@ describe('cachestuff maxAgeMillis', () => {
 describe('request.makeAsyncRequest CachePolicy and nocache', () => {
   test('nocache skips both reading and writing the cache', async () => {
     const getSpy = jest.fn().mockResolvedValue('STALE_CACHED');
-    const setSpy = jest.fn();
+    const setSpy = jest.fn().mockResolvedValue(undefined);
     const fakeCache: cachestuff.Cache = {
       get: getSpy,
       set: setSpy,
-      clear: () => {},
+      clear: async () => {},
       hitCount: () => 0,
     };
 
@@ -85,11 +85,11 @@ describe('request.makeAsyncRequest CachePolicy and nocache', () => {
 
   test('shouldCache prevents caching unwanted values and maxAgeMillis is forwarded', async () => {
     const getSpy = jest.fn().mockRejectedValue(new Error('miss'));
-    const setSpy = jest.fn();
+    const setSpy = jest.fn().mockResolvedValue(undefined);
     const fakeCache: cachestuff.Cache = {
       get: getSpy,
       set: setSpy,
-      clear: () => {},
+      clear: async () => {},
       hitCount: () => 0,
     };
 

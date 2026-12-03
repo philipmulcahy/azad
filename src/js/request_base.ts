@@ -59,7 +59,3 @@ export enum State {
   CACHED,
   SUCCESS,
 }
-
-export interface UntypedRequest {
-  state(): State;
-}

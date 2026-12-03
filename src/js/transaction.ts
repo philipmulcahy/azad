@@ -2,19 +2,12 @@
 
 import * as cacheStuff from './cachestuff';
 import * as extraction from './extraction';
-import * as lzjsImport from 'lzjs';
 import * as stats from './statistics';
 import * as strategy from './strategy';
 import * as transaction0 from './transaction0';
 import * as transaction1 from './transaction1';
 import * as transaction2 from './transaction2';
 import * as util from './util';
-
-// Cleanly cast the untyped third-party module import to a structural signature
-const lzjs = lzjsImport as unknown as {
-  compress: (s: string) => string;
-  decompress: (s: string) => string;
-};
 
 function getCache() {
   return cacheStuff.createLocalCache('TRANSACTIONS');
@@ -40,10 +33,6 @@ export function getTransactionKeys(): TransactionKey[] {
   ];
 }
 
-export function clearCache() {
-  getCache().clear();
-}
-
 const CACHE_KEY = 'ALL_TRANSACTIONS';
 
 export async function reallyScrapeAndPublish(
@@ -51,7 +40,8 @@ export async function reallyScrapeAndPublish(
   startDate: Date,
   endDate: Date,
   client: string,
-) {
+  scrapeId?: string,
+): Promise<boolean> {
   const port = await getPort();
 
   const transactions = await strategy.firstMatchingStrategyAsync(
@@ -75,11 +65,14 @@ export async function reallyScrapeAndPublish(
         transactions: filtered,
         url,
         client,
+        ...(scrapeId ? { scrape_id: scrapeId } : {}),
       });
+      return true;
     }
   } catch (ex) {
     console.warn(ex);
   }
+  return false;
 }
 
 function filterTransactionsByDateRange(
@@ -112,7 +105,9 @@ export function extractPageOfTransactions(
   );
 }
 
-async function retryingExtractPageOfTransactions(): Promise<Transaction[]> {
+async function pollForTransactionsOnPage(
+  fullPageCount?: number,
+): Promise<Transaction[]> {
   let elapsedMillis: number = 0;
   const DEADLINE_MILLIS = 10 * 1000;
   const INCREMENT_MILLIS = 1000;
@@ -123,23 +118,50 @@ async function retryingExtractPageOfTransactions(): Promise<Transaction[]> {
     elapsedMillis += INCREMENT_MILLIS;
     console.log('elapsedMillis', elapsedMillis);
     const page = extractPageOfTransactions(document);
-    console.log(`got ${page.length} transactions`);
+    console.log(`scraped ${page.length} transactions`);
 
-    if (page.length == 20) {
+    if (fullPageCount !== undefined && page.length == fullPageCount) {
       console.log(`returning ${page.length} transactions`);
       return page;
     } else if (page.length > 0) {
-      // Wait before trying one final time
-      // in case amazon code was still running when we sampled.
-      console.log(`waiting (once) before scraping one last time`);
+      // Wait before trying one final time in case amazon code was still
+      // running when we sampled.
+      console.log('waiting (once) before scraping one last time');
       await new Promise(r => setTimeout(r, INCREMENT_MILLIS));
       const finalTry = extractPageOfTransactions(document);
-      console.log(`got ${finalTry.length} transactions`);
+      console.log(`scraped ${finalTry.length} transactions`);
       return finalTry;
     }
   }
 
   return [];
+}
+
+function publishTransactionStatistics(
+  statistics: stats.Statistics,
+  port: chrome.runtime.Port | null,
+  counts: {
+    pageCount: number;
+    completedCount: number;
+    cacheHitCount: number;
+    transactionsForYears: Transaction[];
+  },
+): void {
+  try {
+    statistics.set(stats.OStatsKey.PAGE_COUNT, counts.pageCount);
+    statistics.set(stats.OStatsKey.COMPLETED_COUNT, counts.completedCount);
+    statistics.set(stats.OStatsKey.CACHE_HIT_COUNT, counts.cacheHitCount);
+    statistics.set(
+      stats.OStatsKey.YEAR_COUNT,
+      new Set<number>(
+        counts.transactionsForYears.map(t => t.date.getFullYear()),
+      ).size,
+    );
+
+    void statistics.publish(() => Promise.resolve(port), 'transactions');
+  } catch (ex) {
+    console.warn(`Caught ${ex} while publishing transactions stats.`);
+  }
 }
 
 function mergeTransactions(
@@ -192,7 +214,7 @@ async function extractAllTransactionsWithNextButton(
       updateStatistics();
     }
 
-    page = await retryingExtractPageOfTransactions();
+    page = await pollForTransactionsOnPage(20);
     console.log('scraped', page.length, 'transactions');
 
     const minNewTimestamp = Math.min(
@@ -224,7 +246,7 @@ async function extractAllTransactionsWithNextButton(
     }
   }
 
-  putTransactionsInCache(allKnownTransactions);
+  await putTransactionsInCache(allKnownTransactions);
   statistics.decrement(stats.OStatsKey.RUNNING_COUNT);  // we're done working.
 
   if (port) {
@@ -247,20 +269,12 @@ async function extractAllTransactionsWithNextButton(
   }
 
   function updateStatistics(): void {
-    statistics.set(stats.OStatsKey.PAGE_COUNT, pageCount);
-    statistics.set(stats.OStatsKey.COMPLETED_COUNT, page.length);
-    statistics.set(stats.OStatsKey.CACHE_HIT_COUNT, countFromCache);
-
-    statistics.set(
-      stats.OStatsKey.YEAR_COUNT,
-      new Set<number>(
-        allKnownTransactions.map(t => t.date.getFullYear())).size,
-    );
-
-    statistics.publish(
-      () => Promise.resolve(port),
-      'transactions'
-    );
+    publishTransactionStatistics(statistics, port, {
+      pageCount,
+      completedCount: page.length,
+      cacheHitCount: countFromCache,
+      transactionsForYears: allKnownTransactions,
+    });
   }
 }
 
@@ -371,60 +385,16 @@ async function extractAllTransactionsWithScrolling(
       ) ?? undefined;
     },
 
-    getTransactionsFromPage: async function (): Promise<Transaction[]> {
-      let elapsedMillis: number = 0;
-      const DEADLINE_MILLIS = 10 * 1000;
-      const INCREMENT_MILLIS = 1000;
-
-      while (elapsedMillis <= DEADLINE_MILLIS) {
-        console.log('waiting', INCREMENT_MILLIS);
-        await new Promise(r => setTimeout(r, INCREMENT_MILLIS));
-        elapsedMillis += INCREMENT_MILLIS;
-        console.log('elapsedMillis', elapsedMillis);
-        const page = extractPageOfTransactions(document);
-        console.log(`scraped ${page.length} transactions`);
-
-        if (page.length > 0) {
-          // Wait before trying one final time in case amazon code was still
-          // running when we sampled.
-          console.log(`waiting (once) before scraping one last time`);
-          await new Promise(r => setTimeout(r, INCREMENT_MILLIS));
-          const finalTry = extractPageOfTransactions(document);
-          console.log(`scraped ${finalTry.length} transactions`);
-          return finalTry;
-        }
-      }
-
-      return [];
-    },
+    getTransactionsFromPage: (): Promise<Transaction[]> =>
+      pollForTransactionsOnPage(),
 
     updateStatistics: function (): void {
-      try {
-        statistics.set(stats.OStatsKey.PAGE_COUNT, counts.length);
-        statistics.set(stats.OStatsKey.COMPLETED_COUNT, page.length);
-
-        statistics.set(
-          stats.OStatsKey.CACHE_HIT_COUNT,
-          cachedTransactions.length,
-        );
-
-        const years = new Set<number>(
-          [page, cachedTransactions]
-            .flatMap(ts => ts.map(t => t.date.getFullYear()))
-        );
-
-        statistics.set(
-          stats.OStatsKey.YEAR_COUNT,
-          years.size,
-        );
-
-        statistics.publish(
-          () => Promise.resolve(port),
-          'transactions'
-        );
-      } catch (ex) {
-        console.warn(`Caught ${ex} while publishing transactions stats.`);
-      }
+      publishTransactionStatistics(statistics, port, {
+        pageCount: counts.length,
+        completedCount: page.length,
+        cacheHitCount: cachedTransactions.length,
+        transactionsForYears: [...page, ...cachedTransactions],
+      });
     },
   };
 
@@ -469,31 +439,27 @@ async function extractAllTransactionsWithScrolling(
   if (helpers.overlapped()) {
     const mergedTransactions = mergeTransactions(page, cachedTransactions);
     console.log('overlapped, so cacheing merged transactions');
-    putTransactionsInCache(mergedTransactions);
+    await putTransactionsInCache(mergedTransactions);
     return mergedTransactions;
   } else {
     console.log('not overlapped, so only cacheing recently seen transactions');
-    putTransactionsInCache(page);
+    await putTransactionsInCache(page);
     return page;
   }
 }
 
 async function getTransactionsFromCache(): Promise<Transaction[]> {
-  const compressed = await getCache().get(CACHE_KEY) as string | null;
+  const cached = await getCache().get(CACHE_KEY);
 
-  if (!compressed) {
+  if (!Array.isArray(cached)) {
     return [];
   }
 
-  const s = lzjs.decompress(compressed);
-  const ts = restoreDateObjects(JSON.parse(s));
-  return ts;
+  return restoreDateObjects(cached as Transaction[]);
 }
 
-function putTransactionsInCache(ts: Transaction[]) {
-  const s = JSON.stringify(ts);
-  const compressed = lzjs.compress(s);
-  getCache().set(CACHE_KEY, compressed);
+function putTransactionsInCache(ts: Transaction[]): Promise<void> {
+  return getCache().set(CACHE_KEY, ts);
 }
 
 function restoreDateObjects(

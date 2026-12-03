@@ -6,6 +6,7 @@ import * as jsdom from 'jsdom';
 import * as iframeWorker from '../../js/iframe-worker';
 import * as pageType from '../../js/page_type';
 import * as ports from '../../js/ports';
+import * as transaction from '../../js/transaction';
 
 describe('iframe-worker fetchURL and sign-in fast-fail', () => {
   const origWindow = (globalThis as { window?: unknown }).window;
@@ -178,5 +179,63 @@ describe('iframe-worker fetchURL and sign-in fast-fail', () => {
       (m) => (m as { msg?: { action?: string } }).msg?.action === 'remove_iframe_worker'
     );
     expect(removeMsg).toBeDefined();
+  });
+
+  test('handleInstructionsResponse delegates scrape_complete when transactions are published', async () => {
+    const guid = 'tx-ok-guid';
+    setDom(
+      'https://www.amazon.com/cpe/yourpayments/transactions',
+      true,
+      pageType.makeWorkerName(guid),
+    );
+
+    const publishSpy = jest
+      .spyOn(transaction, 'reallyScrapeAndPublish')
+      .mockResolvedValue(true);
+
+    await iframeWorker.handleInstructionsResponse({
+      action: 'scrape_transactions',
+      years: ['2025'],
+      client: 'Azad UI',
+      scrape_id: 'scrape-100',
+    });
+
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(publishSpy.mock.calls[0][4]).toBe('scrape-100');
+
+    const completeMsg = postedMessages.find(
+      (m) => (m as { action?: string }).action === 'scrape_complete'
+    );
+    expect(completeMsg).toBeUndefined();
+
+    const removeMsg = postedMessages.find(
+      (m) => (m as { msg?: { action?: string } }).msg?.action === 'remove_iframe_worker'
+    );
+    expect(removeMsg).toBeDefined();
+  });
+
+  test('handleInstructionsResponse reports scrape_complete when publishing transactions fails', async () => {
+    const guid = 'tx-fail-guid';
+    setDom(
+      'https://www.amazon.com/cpe/yourpayments/transactions',
+      true,
+      pageType.makeWorkerName(guid),
+    );
+
+    jest
+      .spyOn(transaction, 'reallyScrapeAndPublish')
+      .mockResolvedValue(false);
+
+    await iframeWorker.handleInstructionsResponse({
+      action: 'scrape_transactions',
+      years: ['2025'],
+      client: 'Azad UI',
+      scrape_id: 'scrape-101',
+    });
+
+    const completeMsg = postedMessages.find(
+      (m) => (m as { action?: string }).action === 'scrape_complete'
+    ) as { scrape_id?: string } | undefined;
+    expect(completeMsg?.scrape_id).toBe('scrape-101');
   });
 });
