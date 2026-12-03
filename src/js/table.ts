@@ -25,6 +25,24 @@ import * as util from './util';
 
 const order_map: Record<string, azad_order.IOrder> = {};
 let progress_indicator: progress_bar.IProgressIndicator|null = null;
+const LEADING_CURRENCY_REGEX = new RegExp(`^${util.currencyRegex().source} *`);
+
+// Normalize cell values for display:
+// - zero currency strings (e.g. "$0.00", "€0,00") -> 0
+// - '' (and falsy values loosely equal to '', such as 0) -> ''
+// - null / undefined / NaN -> 0
+function normalizeCellValue(x: azad_entity.Value): azad_entity.Value {
+  if (!x) {
+    return x == '' ? '' : 0;
+  }
+  if (typeof x === 'string') {
+    const stripped = x.replace(LEADING_CURRENCY_REGEX, '').replace(/,/, '.');
+    if (parseFloat(stripped) === 0) {
+      return 0;
+    }
+  }
+  return x;
+}
 
 function appendCell(
   tr: HTMLTableRowElement,
@@ -35,26 +53,6 @@ function appendCell(
   const td = document.createElement('td');
   td.textContent = 'pending';
   tr.appendChild(td);
-
-  const null_converter = function(x: azad_entity.Value): azad_entity.Value {
-    if (x) {
-      if (
-        typeof(x) === 'string' &&
-        parseFloat(
-          x.replace(new RegExp(`^${util.currencyRegex().source} *`), '')
-            .replace(/,/, '.')
-        ) + 0 == 0
-      ) {
-        return 0;
-      } else {
-        return x;
-      }
-    } else if (x == '') {
-      return '';
-    } else {
-      return 0;
-    }
-  };
 
   const value_written_promise = col_spec.render_func ?
     (col_spec?.render_func(entity, td) ?? Promise.resolve()) as Promise<void> :
@@ -82,7 +80,7 @@ function appendCell(
         if (!shouldRender()) {
           return;
         }
-        const value = null_converter(dirtyValue);
+        const value = normalizeCellValue(dirtyValue);
         td.innerText = value?.toString() ?? '';
         datatable_wrap.invalidate();
         return;
