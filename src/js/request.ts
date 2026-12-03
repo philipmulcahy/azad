@@ -282,6 +282,10 @@ class AzadRequest<T> {
       this.change_state(base.State.SENT);
       try {
         const evt = await this._fetcher.execute();
+        // Deliberately schedule E_Response asynchronously rather than awaiting
+        // H_Convert here: returning now lets RequestScheduler._execute() release
+        // this concurrency slot before H_Convert (e.g. order_details) schedules
+        // and awaits child requests, which would otherwise deadlock the 6-slot pool.
         setTimeout(() => this.E_Response(evt));
       } catch (ex) {
         if (typeof(ex) == 'string') {
