@@ -131,7 +131,7 @@ function CreateRealStoreProxy(): Store {
     return new Promise<T>((resolve, reject) => {
       chrome.runtime.sendMessage(
         payload,
-        (response: ProxyResponse<T> | undefined) => {
+        (response: unknown) => {
           if (chrome.runtime.lastError) {
             reject(new Error(chrome.runtime.lastError.message));
             return;
@@ -140,14 +140,23 @@ function CreateRealStoreProxy(): Store {
             reject(new Error('empty response from cache background listener'));
             return;
           }
-          if (!response.ok) {
-            const errMsg = 'error' in response
-              ? response.error
+          if (typeof response !== 'object') {
+            reject(
+              new Error(
+                'unexpected non-object response from cache background listener'
+              )
+            );
+            return;
+          }
+          const proxyResponse = response as ProxyResponse<T>;
+          if (!proxyResponse.ok) {
+            const errMsg = 'error' in proxyResponse
+              ? proxyResponse.error
               : 'cache background error';
             reject(new Error(errMsg));
             return;
           }
-          resolve(response.value);
+          resolve(proxyResponse.value);
         },
       );
     });
