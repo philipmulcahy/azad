@@ -10,15 +10,21 @@
 			<a href="https://chrome.google.com/webstore/detail/amazon-order-history-repo/mgkilgclilajckgnedgjgnfdokkgnibi">Amazon Order History Reporter</a>
 		</h1>
 		<p style="margin-left:0%">
-			This extension is able to query various Amazon shopping sites on your behalf.<br/><br/>
-			It only works when you have a tab open on one the Amazon sites and you are logged on.<br/><br/>
-			It does not share information about you or your Amazon accounts with anyone.<br/><br/>
-			It caches some of the data locally on your browser to accelerate performance.<br/><br/>
+      This extension is able to query various Amazon shopping sites on your behalf.<br/>
+      It only works when you have a tab open on one the Amazon sites and you are logged on.<br/>
+      It does not share information about you or your Amazon accounts with anyone, except:<br/>
+      <ul>
+        <li>Row counts and table types from successful scrapes</li>
+        <li>Email address if you're logged into ExtensionPay as a premium user</li>
+        <li>Eventually/maybe some diagnostic data consisting of the success and failure counts of various parts of the extensions' code</li>
+      </ul>
+      Your email address (see note above) is transmitted over https/TLS, and is additionally encrypted using an asymmetric key algorithm, meaning that even if the destination web server is hacked, the attackers don't get your address, because the private decryption key is not present on that server.
+			It caches some of the data locally on your browser to accelerate performance.
 <br/>
-			The option for "save order debug info" includes everything shown on the Orders page, Details Page, and Invoice page, which will show not only info about that order, but may also show info about other orders and recommendations.<br/><br/>
-			Shipping and billing addresses are also included. When sent, this info may be used by developers to improve the extension; it will not be intentionally made available to others.<br/><br/>
+			The option for "save order debug info" includes everything shown on the Orders page, Details Page, and Invoice page, which will show not only info about that order, but may also show info about other orders and recommendations.<br/>
+			Shipping and billing addresses are also included. When sent (by you), this info may be used by developers to improve the extension; it will not be intentionally made available to others.<br/>
 <br/>
-			Source code is available at <a href="https://github.com/philipmulcahy/azad">GitHub</a> for your inspection.<br/><br/>
+			All the source code is available at <a href="https://github.com/philipmulcahy/azad">GitHub</a> for your inspection.
 		</p>
 	</body>
 </html>
