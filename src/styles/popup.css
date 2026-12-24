@@ -117,18 +117,22 @@ div#azad_settings input {
 }
 
 div#footer {
-  text-align: right;
+  text-align: left;
+  font-size: 112%;
 }
 
-div#footer table tbody tr td {
-  width: 150px;
+div.azad_footer_link {
+  margin: 4px 0px;
+  white-space: nowrap;
+}
+
+div.azad_footer_link + div.azad_footer_link {
+  margin-top: 1em;
 }
 
 .azad_thanks {
-  font-size: 200%;
   font-weight: bold;
   color: orange;
-  text-decoration: none;
 }
 
 a {
