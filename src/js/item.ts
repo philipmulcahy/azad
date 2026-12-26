@@ -191,7 +191,7 @@ function strategy0(
     let price = '';
     try {
       const priceElem = <HTMLElement>extraction.findSingleNodeValue(
-        './/*[contains(@class, "price")]',
+        './/*[contains(@class, "price")]/descendant-or-self::*[not(.//span)]',
         <HTMLElement>itemElem,
         context,
       );
