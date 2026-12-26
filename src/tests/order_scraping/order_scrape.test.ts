@@ -156,10 +156,10 @@ async function testOneOrderTarget(
         if ( diff.missing.length > 0 || diff.unexpected.length > 0 ) {
           const parts: string[] = [];
           if ( diff.missing.length > 0 ) {
-            parts.push('missing ' + JSON.stringify(diff.missing));
+            parts.push('missing expected ' + JSON.stringify(diff.missing));
           }
           if ( diff.unexpected.length > 0 ) {
-            parts.push('unexpected ' + JSON.stringify(diff.unexpected));
+            parts.push('unexpected actual ' + JSON.stringify(diff.unexpected));
           }
           result.defects.push(`${key} mismatch: ${parts.join('; ')}`);
         }
