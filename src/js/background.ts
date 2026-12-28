@@ -400,6 +400,9 @@ function handleTransactions(
 }
 
 async function handleRemoteLog(msg: RemoteLogMessage): Promise<void> {
+  if (!(await extpay.check_authorised())) {
+    return;
+  }
   const userId = await extpay.getLoginId();
   const logMsg = msg.log_msg;
   logMsg.userid = crypto.encrypt(userId);

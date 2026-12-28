@@ -15,7 +15,7 @@
       It does not share information about you or your Amazon accounts with anyone, except:<br/>
       <ul>
         <li>Row counts and table types from successful scrapes</li>
-        <li>Email address if you're logged into ExtensionPay as a premium user</li>
+        <li>Email address and IP address if you're logged into ExtensionPay as a premium user</li>
         <li>Eventually/maybe some diagnostic data consisting of the success and failure counts of various parts of the extensions' code</li>
       </ul>
       Your email address (see note above) is transmitted over https/TLS, and is additionally encrypted using an asymmetric key algorithm, meaning that even if the destination web server is hacked, the attackers don't get your address, because the private decryption key is not present on that server.
@@ -25,6 +25,11 @@
 			Shipping and billing addresses are also included. When sent (by you), this info may be used by developers to improve the extension; it will not be intentionally made available to others.<br/>
 <br/>
 			All the source code is available at <a href="https://github.com/philipmulcahy/azad">GitHub</a> for your inspection.
+
+      <h2>Disclosure</h2>
+      <p>
+        Until some time in December 2026, scrapes by non-logged in users were accidentally logged. This additional data has not been used for any purpose.
+      </p>
 		</p>
 	</body>
 </html>
