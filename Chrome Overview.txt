@@ -60,6 +60,12 @@ your sincerity by clear communication and responsiveness to follow-up queries.
 
 Changes 1.16.29
 ---------------
+#438 Remote logging was accidentally overzealous, reporting on non-premium
+     users. Additionally privacy.html clarifies that IP address is unavoidably
+     part of the remote logging message.
+
+Changes 1.16.29
+---------------
 #431 Capture more digital item titles.
 #433 Deduplicate prices for some items.
 
